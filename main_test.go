@@ -134,6 +134,31 @@ func TestParseFlags(t *testing.T) {
 			args:     []string{"--", "cmd", "-d"},
 			wantArgs: []string{"--", "cmd", "-d"},
 		},
+		{
+			name:     "--serve",
+			args:     []string{"--serve"},
+			wantArgs: nil,
+		},
+		{
+			name:     "--listen=:1234",
+			args:     []string{"--serve", "--listen=:1234"},
+			wantArgs: nil,
+		},
+		{
+			name:     "--remote=host:22022",
+			args:     []string{"--remote=host:22022", "--", "echo"},
+			wantArgs: []string{"--", "echo"},
+		},
+		{
+			name:     "--remote host (split form)",
+			args:     []string{"--remote", "host", "--", "echo"},
+			wantArgs: []string{"--", "echo"},
+		},
+		{
+			name:     "--remote= disables default",
+			args:     []string{"--remote=", "--", "echo"},
+			wantArgs: []string{"--", "echo"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -164,6 +189,102 @@ func TestParseFlags(t *testing.T) {
 				if got[i] != tt.wantArgs[i] {
 					t.Errorf("args[%d] = %q, want %q", i, got[i], tt.wantArgs[i])
 				}
+			}
+		})
+	}
+}
+
+func TestParseFlagsRemoteServe(t *testing.T) {
+	t.Run("--serve sets Serve", func(t *testing.T) {
+		f, _ := parseFlags([]string{"--serve"})
+		if !f.Serve {
+			t.Errorf("Serve = false, want true")
+		}
+	})
+
+	t.Run("--listen sets Listen and ListenSet", func(t *testing.T) {
+		f, _ := parseFlags([]string{"--serve", "--listen=:9999"})
+		if f.Listen != ":9999" || !f.ListenSet {
+			t.Errorf("Listen=%q ListenSet=%v, want :9999 true", f.Listen, f.ListenSet)
+		}
+	})
+
+	t.Run("--remote=value sets Remote and RemoteSet", func(t *testing.T) {
+		f, _ := parseFlags([]string{"--remote=host:1234", "--", "echo"})
+		if f.Remote != "host:1234" || !f.RemoteSet {
+			t.Errorf("Remote=%q RemoteSet=%v, want host:1234 true", f.Remote, f.RemoteSet)
+		}
+	})
+
+	t.Run("--remote= empty value still marks RemoteSet", func(t *testing.T) {
+		f, _ := parseFlags([]string{"--remote=", "--", "echo"})
+		if f.Remote != "" || !f.RemoteSet {
+			t.Errorf("Remote=%q RemoteSet=%v, want empty true", f.Remote, f.RemoteSet)
+		}
+	})
+}
+
+func TestHostnameFromSSHVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "server", in: "SSH-2.0-ttrun-server_laptop.local", want: "laptop.local"},
+		{name: "client", in: "SSH-2.0-ttrun-client_devhost", want: "devhost"},
+		{name: "no underscore", in: "SSH-2.0-OpenSSH_8.9", want: "8.9"},
+		{name: "no prefix at all", in: "garbage", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hostnameFromSSHVersion([]byte(tt.in))
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSanitiseHostname(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"laptop.local", "laptop.local"},
+		{"dev-host_1", "dev-host_1"},
+		{"with space", "withspace"},
+		{"weird/$&", "weird"},
+		{"", "unknown"},
+		{"!!!", "unknown"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got := sanitiseHostname(tt.in)
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEnsureRemotePort(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "host only", in: "example.com", want: "example.com:22022"},
+		{name: "host with port", in: "example.com:2222", want: "example.com:2222"},
+		{name: "host with default port stays explicit", in: "example.com:22022", want: "example.com:22022"},
+		{name: "ipv4 with port", in: "127.0.0.1:9000", want: "127.0.0.1:9000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ensureRemotePort(tt.in)
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}

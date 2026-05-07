@@ -22,6 +22,8 @@ import (
 type config struct {
 	DefaultVaultAddr string `json:"default_vault_addr,omitempty"`
 	Cache            bool   `json:"cache,omitempty"`
+	Remote           string `json:"remote,omitempty"`
+	Listen           string `json:"listen,omitempty"`
 }
 
 func configPath() string {
@@ -172,6 +174,22 @@ func resolveProfile(flagProfile, frontMatterProfile string) string {
 	return frontMatterProfile
 }
 
+// resolveRemote returns the remote server address that should be used for
+// this invocation. The --remote flag wins over the configured default. An
+// explicit empty --remote="" disables a configured default for one run.
+func resolveRemote(f flags) (string, error) {
+	if f.RemoteSet {
+		return f.Remote, nil
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
+		return "", err
+	}
+
+	return cfg.Remote, nil
+}
+
 func loadEffectiveConfig(profileName string) (config, map[string]string, error) {
 	cfg, err := loadConfig()
 	if err != nil {
@@ -215,16 +233,22 @@ func storeDir() string {
 }
 
 type flags struct {
-	Help    bool
-	Verbose bool
-	Debug   bool
-	Profile string
+	Help      bool
+	Verbose   bool
+	Debug     bool
+	Profile   string
+	Serve     bool
+	Listen    string
+	ListenSet bool
+	Remote    string
+	RemoteSet bool
 }
 
 const usageText = `ttrun - run commands with secrets from pass and Vault
 
 Usage:
   ttrun [options] [envfile] -- command [args...]
+  ttrun --serve [--listen <addr>]
   ttrun set <secret-path>
   ttrun get <secret-path>
   ttrun ls [subfolder]
@@ -239,11 +263,22 @@ Options:
   -v, --verbose           Print subprocess commands and show their stderr
   -d, --debug             Print resolved environment variables and exit
   -p, --profile <name>    Use a named profile for config overrides and variables
+      --serve             Run as an SSH server that resolves env files for clients
+      --listen <addr>     Address to listen on with --serve (default :22022)
+      --remote <addr>     Resolve via a remote ttrun --serve instance. Empty
+                          string disables a configured default for one run.
 
 The env file (default: ttrun.env) contains KEY=VALUE lines where values
 may reference secrets using {{pass://path/to/secret}} for pass or
 {{vault://mount/path.field}} for Vault. Variables can be referenced with
 ${name} and are resolved from the active profile before secret interpolation.
+
+When --remote is in effect (or 'remote' is configured), all env-file parsing,
+profile resolution and secret interpolation happen on the server. The client
+forwards the env file contents and runs the command with the resolved env.
+Press Ctrl-C to re-resolve: if the env file has changed since the last
+resolve, the child is restarted immediately with the new env; otherwise a
+2 second grace period lets a second Ctrl-C exit instead.
 
 Commands:
   set              Interactively store a secret in the local pass store
@@ -258,6 +293,8 @@ Commands:
 Configuration keys:
   default-vault-addr   Default Vault server address (used when VAULT_ADDR is not set)
   cache                Enable persistent caching of vault secrets (true/false)
+  remote               Default remote address for --remote (host or host:port)
+  listen               Default listen address for --serve (e.g. :22022)
 
 Environment variables:
   TTRUN_PROFILE        Default profile (overridden by --profile, overrides env file front matter)
@@ -321,6 +358,46 @@ func parseFlags(args []string) (flags, []string) {
 
 				continue
 			}
+
+			if arg == "--serve" {
+				f.Serve = true
+
+				continue
+			}
+
+			if arg == "--listen" {
+				i++
+				if i < len(args) {
+					f.Listen = args[i]
+					f.ListenSet = true
+				}
+
+				continue
+			}
+
+			if strings.HasPrefix(arg, "--listen=") {
+				f.Listen = strings.TrimPrefix(arg, "--listen=")
+				f.ListenSet = true
+
+				continue
+			}
+
+			if arg == "--remote" {
+				i++
+				if i < len(args) {
+					f.Remote = args[i]
+					f.RemoteSet = true
+				}
+
+				continue
+			}
+
+			if strings.HasPrefix(arg, "--remote=") {
+				f.Remote = strings.TrimPrefix(arg, "--remote=")
+				f.RemoteSet = true
+
+				continue
+			}
 		}
 
 		filtered = append(filtered, arg)
@@ -353,6 +430,24 @@ func run() error {
 	if f.Help {
 		fmt.Print(usageText)
 		return nil
+	}
+
+	if f.Serve {
+		listen := f.Listen
+		if !f.ListenSet {
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+
+			listen = cfg.Listen
+		}
+
+		if listen == "" {
+			listen = ":22022"
+		}
+
+		return runServe(listen, f.Verbose)
 	}
 
 	if len(args) >= 1 && args[0] == "set" {
@@ -398,6 +493,15 @@ func run() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	remote, err := resolveRemote(f)
+	if err != nil {
+		return err
+	}
+
+	if remote != "" {
+		return runRemote(remote, envFile, cmdArgs, f.Profile, f.Verbose, f.Debug)
 	}
 
 	ef, err := parseEnvFile(envFile)
@@ -484,6 +588,10 @@ func runConfigure(args []string, profileName string) error {
 		default:
 			return fmt.Errorf("cache value must be %q or %q, got %q", "true", "false", args[1])
 		}
+	case "remote":
+		cfg.Remote = args[1]
+	case "listen":
+		cfg.Listen = args[1]
 	default:
 		return fmt.Errorf("unknown configuration key: %q", args[0])
 	}
@@ -742,6 +850,10 @@ func parseEnvFile(path string) (envFileResult, error) {
 		return envFileResult{}, fmt.Errorf("open env file: %w", err)
 	}
 
+	return parseEnvFileBytes(data)
+}
+
+func parseEnvFileBytes(data []byte) (envFileResult, error) {
 	lines := strings.Split(string(data), "\n")
 
 	var result envFileResult

@@ -16,7 +16,8 @@ For local pass secrets, `gpg` and `pass` must be installed. For Vault secrets, t
 ### Usage
 
 ```
-ttrun [envfile] [--profile=name] -- command [args...]
+ttrun [envfile] [--profile=name] [--remote=addr] -- command [args...]
+ttrun --serve [--listen=:22022]
 ttrun set <secret-path>
 ttrun get <secret-path>
 ttrun ls [subfolder]
@@ -174,6 +175,8 @@ Available configuration keys:
 
 - `default-vault-addr` -- Vault server address to use when `VAULT_ADDR` is not set
 - `cache` -- enable persistent caching of vault secrets in the local pass store (`true`/`false`, default `false`)
+- `remote` -- default remote address used when `--remote` is not given. Empty string disables.
+- `listen` -- default listen address used when `--serve` is invoked without `--listen`.
 
 ### Vault caching
 
@@ -271,8 +274,65 @@ direnv will now resolve your secrets and export the environment variables whenev
 
 **Note:** Since direnv runs non-interactively, `ttrun direnv` cannot prompt for missing secrets. Any variable whose secrets can't be resolved is skipped, and a message is logged to stderr. Populate missing pass secrets with `ttrun set` or by running `ttrun` directly once.
 
+### Remote resolution
+
+ttrun can defer all env file parsing, profile resolution and secret lookups to a remote `ttrun --serve` instance. This is useful when secrets and Vault credentials only live on a trusted machine: the local client never sees the secret store, and only receives the resolved environment for the command it runs.
+
+#### Server
+
+```
+ttrun --serve [--listen :22022]
+```
+
+The server listens on `:22022` by default. The first time it runs it generates an SSH host key (`~/.config/ttrun/host_ed25519`) and prints its fingerprint. It maintains a list of approved client public keys in `~/.config/ttrun/authorized_keys`.
+
+`ttrun --serve` runs an interactive TUI built with [Bubble Tea](https://github.com/charmbracelet/bubbletea). The header shows the server's hostname, listen address and host fingerprint. The body shows any pending approval (with a `(+N queued)` indicator if multiple clients hit at once) and a colour-coded activity log. Hotkeys:
+
+| key | action |
+|---|---|
+| `y` | approve the highlighted prompt |
+| `n` | deny the highlighted prompt |
+| `q` | quit |
+
+When an unknown client public key connects, the server shows the client's hostname (sent by the client over the SSH handshake) and IP, plus the offered key type and fingerprint. On approval, the key is appended to `authorized_keys`. After authentication, the server prompts the operator once per session. Subsequent re-resolves on the same session do not require a new prompt.
+
+The server runs resolution non-interactively: the pass store and any Vault credentials must be set up by the operator in advance. Missing pass secrets are returned as errors instead of triggering a prompt — populate them with `ttrun set` (or `ttrun pull` for Vault) before serving.
+
+The TUI requires a real terminal. Running `ttrun --serve` under systemd or with redirected stdin/stdout will not work today.
+
+#### Client
+
+```
+ttrun --remote host:22022 -- command [args...]
+ttrun configure remote host:22022   # set a default
+ttrun --remote=        -- command   # disable a configured default for one run
+```
+
+If no port is given, `:22022` is used. The first time the client runs it generates an ed25519 identity at `~/.config/ttrun/client_ed25519`. On the first connection to an unknown server it prompts to trust the host key (TOFU), recording the result in `~/.config/ttrun/known_hosts`.
+
+The client is also a Bubble Tea TUI. The header shows the server's nice-name and address (e.g. `serverhost.example.com (192.0.2.1:22022)`), the host key fingerprint and the command being run. The body switches between three views:
+
+1. **Connecting** — spinner while the SSH handshake completes.
+2. **Host key approval** (TOFU only) — a card showing the key type and fingerprint, with `y`/`n` to approve or deny.
+3. **Running** — the child process's stdout and stderr stream into a scrollable viewport. The status line shows `running (pid N)`, `exited (code N)`, etc.
+
+| key | action |
+|---|---|
+| `r` | restart: send `SIGINT` to the child, re-resolve the env file through the existing session, and respawn |
+| `q` / `ctrl+c` | quit: stop the child, close the session, exit |
+| `ctrl+l` | clear the captured output |
+| `↑` / `↓` / `pgup` / `pgdn` | scroll the output viewport |
+
+Restarting reuses the already-approved SSH session, so the operator on the server is not re-prompted. Pressing `q` stops the child with `SIGINT`, escalates to `SIGKILL` after 10 seconds if needed, and exits with the child's last exit code.
+
+Because the TUI owns the terminal, the child's stdin is closed and its stdout/stderr are captured into the viewport. Programs that detect a TTY (e.g. for colour or progress bars) will see a non-TTY in `--remote` mode. Local mode (without `--remote`) is unchanged.
+
+`ttrun --debug --remote …` skips the TUI: it dials, resolves once, prints the env vars and exits.
+
 ### How it works
 
 ttrun reads the env file, resolves all secret references, then starts the specified command with the resolved environment variables added to the current environment (env file values override any existing variables with the same name).
 
-Signals (INT, TERM, HUP, QUIT, USR1, USR2) are forwarded to the child process, and ttrun exits with the child's exit code.
+In **local mode**, signals (INT, TERM, HUP, QUIT, USR1, USR2) are forwarded to the child process, and ttrun exits with the child's exit code.
+
+In **`--remote` mode**, the TUI handles input directly: `r` restarts and `q` quits. Signals sent to the ttrun client process are not forwarded to the child.
