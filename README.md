@@ -2,7 +2,7 @@
 
 `ttrun` runs a command with environment variables loaded from a file, resolving secret references along the way. It supports two secret backends:
 
-- **pass** -- secrets stored in a local [pass](https://www.passwordstore.org/) password store
+- **local** -- secrets stored encrypted in a YAML file under your config directory, with the encryption key kept in the OS keychain
 - **Vault** -- secrets fetched from HashiCorp Vault using the `vault` CLI
 
 ### Installation
@@ -11,7 +11,7 @@
 go install github.com/ttab/ttrun@latest
 ```
 
-For local pass secrets, `gpg` and `pass` must be installed. For Vault secrets, the `vault` CLI must be available. If you only use one backend, you don't need the other.
+For Vault secrets, the `vault` CLI must be available. The local store has no external dependencies — values are encrypted with AES-256-GCM and the key lives in your OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows).
 
 ### Usage
 
@@ -66,9 +66,9 @@ ADDR=:4280
 PROFILE_ADDR=:4281
 REPOSITORY_ENDPOINT=http://localhost:1080
 
-# Secrets from the local pass store
-GEMINI_API_KEY={{pass://external/gemini_api_key}}
-DEEPL_API_KEY={{pass://external/deepl_api_key}}
+# Secrets from the local encrypted store
+GEMINI_API_KEY={{local://external/gemini_api_key}}
+DEEPL_API_KEY={{local://external/deepl_api_key}}
 
 # Secrets from Vault
 CLIENT_ID={{vault://mount/services/docbrowser/credentials.client_id}}
@@ -137,11 +137,22 @@ otherprofile:
 
 ### Secret references
 
-#### pass secrets
+#### Local secrets
 
-A reference like `{{pass://external/gemini_api_key}}` is resolved from ttrun's dedicated pass store at `~/.local/share/ttrun/password-store`.
+A reference like `{{local://external/gemini_api_key}}` is resolved from the local encrypted store at `$XDG_CONFIG_HOME/ttrun/secrets.yaml` (defaults to `~/.config/ttrun/secrets.yaml`).
 
-If the secret doesn't exist, ttrun prompts you to enter a value and stores it for future use.
+The file is a YAML map of name → encrypted value, with a top-level `key_id` identifying which keychain entry was used to encrypt the values:
+
+```yaml
+key_id: 8a4c7e90c1f4d0b6f9e2a3b1c5d6e7f8
+values:
+  external/gemini_api_key: v1.AAAA...
+  external/deepl_api_key: v1.BBBB...
+```
+
+Each value is AES-256-GCM-encrypted under a 32-byte key kept in the OS keychain (service `se.tt.ttrun`, account `storage-encryption-key`). The key entry also carries a `rotate_after` timestamp; on the next ttrun invocation past that time, ttrun automatically generates a new key, re-encrypts every entry in `secrets.yaml` and `cache.yaml` under the new key, and writes the new key to the keychain. The default rotation interval is 1 year.
+
+If a referenced secret doesn't exist, ttrun prompts you to enter a value and stores it for future use. In non-interactive contexts (`ttrun direnv`, `ttrun --serve`), missing secrets are reported as errors instead.
 
 #### Vault secrets
 
@@ -174,7 +185,7 @@ ttrun configure --profile=other default-vault-addr https://other-vault.example.c
 Available configuration keys:
 
 - `default-vault-addr` -- Vault server address to use when `VAULT_ADDR` is not set
-- `cache` -- enable persistent caching of vault secrets in the local pass store (`true`/`false`, default `false`)
+- `cache` -- enable persistent caching of vault secrets in `cache.yaml` (`true`/`false`, default `false`)
 - `remote` -- default remote address used when `--remote` is not given. Empty string disables.
 - `listen` -- default listen address used when `--serve` is invoked without `--listen`.
 
@@ -186,7 +197,7 @@ Vault lookups require network access and authentication. You can enable persiste
 ttrun configure cache true
 ```
 
-When caching is enabled, resolved vault secrets are stored in the local pass store under `__cache/vault/<host>/...`. On subsequent runs, cached values are used without contacting Vault.
+When caching is enabled, resolved vault secrets are stored encrypted in `$XDG_CONFIG_HOME/ttrun/cache.yaml` under keys of the form `<vault-host>/<mount>/<path>.<field>`, using the same encryption scheme as the local secrets store. On subsequent runs, cached values are used without contacting Vault.
 
 #### Pre-populating the cache
 
@@ -203,7 +214,7 @@ This is useful for going offline or for populating a fresh machine. It fetches e
 
 ### Updating secrets
 
-To set or update a secret in the local pass store:
+To set or update a secret in the local encrypted store:
 
 ```
 ttrun set client_secrets/testing
@@ -213,16 +224,18 @@ This prompts for the value (with confirmation) and stores it. Use this to rotate
 
 ### Listing secrets
 
-To list secrets in the local pass store:
+To list secret names in the local encrypted store:
 
 ```
 ttrun ls
 ttrun ls external
 ```
 
+A path prefix narrows the listing.
+
 ### Reading secrets
 
-To print a secret from the local pass store:
+To print a secret from the local encrypted store:
 
 ```
 ttrun get external/gemini_api_key
@@ -230,14 +243,9 @@ ttrun get external/gemini_api_key
 
 ### First run
 
-The first time ttrun encounters a pass secret reference, it initialises its password store. It will:
+The first time ttrun needs to read or write the local store, it asks the OS keychain for the storage encryption key. If none exists, ttrun generates a fresh 32-byte key, persists it as a JSON document (carrying the key id, key bytes, and `rotate_after` timestamp), and you're done — no GPG, no passphrase prompt.
 
-1. Look for GPG keys on your system
-2. If you have one key, ask to use it
-3. If you have multiple keys, let you choose
-4. If you have no keys, offer to generate one (with a passphrase you choose)
-
-After that, the store is ready and you won't be prompted again.
+If `rotate_after` has passed by the time ttrun starts up, a new key is generated, every value in `secrets.yaml` and `cache.yaml` is re-encrypted under the new key, and the keychain entry is updated. The default rotation interval is 1 year.
 
 ### direnv integration
 
@@ -272,7 +280,7 @@ direnv allow
 
 direnv will now resolve your secrets and export the environment variables whenever you enter the directory. It automatically re-evaluates when the env file changes.
 
-**Note:** Since direnv runs non-interactively, `ttrun direnv` cannot prompt for missing secrets. Any variable whose secrets can't be resolved is skipped, and a message is logged to stderr. Populate missing pass secrets with `ttrun set` or by running `ttrun` directly once.
+**Note:** Since direnv runs non-interactively, `ttrun direnv` cannot prompt for missing secrets. Any variable whose secrets can't be resolved is skipped, and a message is logged to stderr. Populate missing local secrets with `ttrun set` or by running `ttrun` directly once.
 
 ### Remote resolution
 
@@ -296,7 +304,7 @@ The server listens on `:22022` by default. The first time it runs it generates a
 
 When an unknown client public key connects, the server shows the client's hostname (sent by the client over the SSH handshake) and IP, plus the offered key type and fingerprint. On approval, the key is appended to `authorized_keys`. After authentication, the server prompts the operator once per session. Subsequent re-resolves on the same session do not require a new prompt.
 
-The server runs resolution non-interactively: the pass store and any Vault credentials must be set up by the operator in advance. Missing pass secrets are returned as errors instead of triggering a prompt — populate them with `ttrun set` (or `ttrun pull` for Vault) before serving.
+The server runs resolution non-interactively: the local secrets store and any Vault credentials must be set up by the operator in advance. Missing local secrets are returned as errors instead of triggering a prompt — populate them with `ttrun set` (or `ttrun pull` for Vault) before serving.
 
 The TUI requires a real terminal. Running `ttrun --serve` under systemd or with redirected stdin/stdout will not work today.
 
@@ -309,6 +317,19 @@ ttrun --remote=        -- command   # disable a configured default for one run
 ```
 
 If no port is given, `:22022` is used. The first time the client runs it generates an ed25519 identity at `~/.config/ttrun/client_ed25519`. On the first connection to an unknown server it prompts to trust the host key (TOFU), recording the result in `~/.config/ttrun/known_hosts`.
+
+#### No-disk-persistence guarantee
+
+The client never persists resolved secrets — or anything derived from them — to disk. The whole point of `--remote` is to run ttrun in environments we don't trust; the resolved env stays in process memory until the child inherits it, and is gone when the child exits.
+
+The only on-disk state the `--remote` client touches is non-secret peer state:
+
+- `~/.config/ttrun/client_ed25519` — the client's SSH identity.
+- `~/.config/ttrun/known_hosts` — trusted server host keys.
+- `~/.config/ttrun/config.json` — default remote address and other CLI config.
+- The user's own env file (e.g. `ttrun.env`) — input, forwarded verbatim to the server.
+
+Notably, the local encrypted secrets store (`secrets.yaml`), the vault cache (`cache.yaml`) and the OS keychain are not used at all in `--remote` mode. This is enforced structurally by a Go test (`TestClientRemoteHasNoLocalStoreReferences`) that fails the build if `remote.go` or `client_tui.go` ever reference local-store symbols.
 
 The client is also a Bubble Tea TUI. The header shows the server's nice-name and address (e.g. `serverhost.example.com (192.0.2.1:22022)`), the host key fingerprint and the command being run. The body switches between three views:
 

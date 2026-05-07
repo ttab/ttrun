@@ -255,9 +255,9 @@ func serveRequest(req remoteRequest, verbose bool) remoteResponse {
 }
 
 // resolveForRemote runs the local resolution pipeline non-interactively.
-// The pass store and any vault credentials must be set up by the operator
-// in advance: missing pass secrets are reported as errors instead of
-// prompting, and the GPG-keyed store is not initialised on demand.
+// The local secrets store and any vault credentials must be set up by the
+// operator in advance: missing secrets are reported as errors instead of
+// prompting.
 func resolveForRemote(envFileBytes []byte, profileFlag string, verbose bool) ([]string, error) {
 	ef, err := parseEnvFileBytes(envFileBytes)
 	if err != nil {
@@ -274,7 +274,7 @@ func resolveForRemote(envFileBytes []byte, profileFlag string, verbose bool) ([]
 		return nil, err
 	}
 
-	resolver := newResolver(storeDir(), cfg, verbose)
+	resolver := newResolver(keyProvider(), cfg, verbose)
 	resolver.nonInteractive = true
 
 	return resolveSecrets(entries, resolver)

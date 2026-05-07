@@ -1,5 +1,22 @@
 package main
 
+// Invariant for this file and client_tui.go: a ttrun client running with
+// --remote must never persist resolved secrets — or any data derived from
+// them — to disk. Resolution lives entirely in the SSH session; the
+// resolved env returned by the server stays in process memory until the
+// child process inherits it. The encrypted secrets store, vault cache, and
+// OS keychain code paths are deliberately unreachable from this file.
+//
+// This is enforced by TestClientRemoteHasNoLocalStoreReferences, which
+// fails the build if remote.go or client_tui.go references any local-store
+// symbol.
+//
+// The only on-disk state the client touches is non-secret peer state:
+//   - $XDG_CONFIG_HOME/ttrun/client_ed25519 (the client's SSH identity)
+//   - $XDG_CONFIG_HOME/ttrun/known_hosts    (trusted server host keys)
+//   - $XDG_CONFIG_HOME/ttrun/config.json    (default remote address etc.)
+//   - the user's env file (e.g. ttrun.env)  (input, sent to the server verbatim)
+
 import (
 	"encoding/json"
 	"errors"
@@ -21,7 +38,7 @@ const remoteDefaultPort = "22022"
 // Bubble Tea TUI and runs the SSH session inside a goroutine, routing the
 // host-key TOFU prompt through the same program so the user never sees
 // raw stdin/stdout.
-func runRemote(addr, envFile string, cmdArgs []string, profileFlag string, verbose, debug bool) error {
+func runRemote(addr, envFile string, cmdArgs []string, profileFlag string, debug bool) error {
 	addr = ensureRemotePort(addr)
 
 	signer, err := loadOrCreateEd25519(clientKeyPath(), "ttrun-client")
@@ -47,7 +64,7 @@ func runRemote(addr, envFile string, cmdArgs []string, profileFlag string, verbo
 
 	program := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
-	go runClientSession(program, ctl, addr, signer, envFile, cmdArgs, profileFlag, verbose)
+	go runClientSession(program, ctl, addr, signer, envFile, cmdArgs, profileFlag)
 
 	_, err = program.Run()
 	close(ctl.actions)
@@ -101,7 +118,6 @@ func runClientSession(
 	envFile string,
 	cmdArgs []string,
 	profileFlag string,
-	verbose bool,
 ) {
 	defer program.Send(controllerDoneMsg{})
 
@@ -138,7 +154,7 @@ func runClientSession(
 		hostFp:     remoteHostFingerprint(addr),
 	})
 
-	runClientController(program, ctl, cmdArgs, resolve, verbose)
+	runClientController(program, ctl, cmdArgs, resolve)
 }
 
 // newSessionResolver wires up the SSH session for line-delimited JSON

@@ -2,17 +2,17 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"strconv"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/term"
@@ -228,8 +228,23 @@ func main() {
 	}
 }
 
-func storeDir() string {
-	return filepath.Join(os.Getenv("HOME"), ".local", "share", "ttrun", "password-store")
+// keyProvider returns a function that lazily loads (and rotates if due)
+// the storage encryption key on first call and caches the result for
+// subsequent calls in the same process.
+func keyProvider() func() (keyringEntry, error) {
+	var (
+		once  sync.Once
+		entry keyringEntry
+		err   error
+	)
+
+	return func() (keyringEntry, error) {
+		once.Do(func() {
+			entry, err = ensureCurrentKey()
+		})
+
+		return entry, err
+	}
 }
 
 type flags struct {
@@ -244,7 +259,7 @@ type flags struct {
 	RemoteSet bool
 }
 
-const usageText = `ttrun - run commands with secrets from pass and Vault
+const usageText = `ttrun - run commands with secrets from a local encrypted store and Vault
 
 Usage:
   ttrun [options] [envfile] -- command [args...]
@@ -269,21 +284,20 @@ Options:
                           string disables a configured default for one run.
 
 The env file (default: ttrun.env) contains KEY=VALUE lines where values
-may reference secrets using {{pass://path/to/secret}} for pass or
-{{vault://mount/path.field}} for Vault. Variables can be referenced with
-${name} and are resolved from the active profile before secret interpolation.
+may reference secrets using {{local://path/to/secret}} for the local
+encrypted secrets store or {{vault://mount/path.field}} for Vault. Variables
+can be referenced with ${name} and are resolved from the active profile
+before secret interpolation.
 
 When --remote is in effect (or 'remote' is configured), all env-file parsing,
 profile resolution and secret interpolation happen on the server. The client
-forwards the env file contents and runs the command with the resolved env.
-Press Ctrl-C to re-resolve: if the env file has changed since the last
-resolve, the child is restarted immediately with the new env; otherwise a
-2 second grace period lets a second Ctrl-C exit instead.
+runs a TUI that captures the child process's output. Press r to re-resolve
+and restart the child (no operator re-approval needed), and q to quit.
 
 Commands:
-  set              Interactively store a secret in the local pass store
-  get              Print a secret from the local pass store
-  ls               List secrets in the local pass store
+  set              Interactively store a secret in the local encrypted store
+  get              Print a secret from the local encrypted store
+  ls               List secret names in the local encrypted store
   pull             Pre-fetch and cache all vault secrets from the env file
   configure        Set a configuration value (e.g. default-vault-addr)
   profile set      Set a variable in a named profile
@@ -295,6 +309,12 @@ Configuration keys:
   cache                Enable persistent caching of vault secrets (true/false)
   remote               Default remote address for --remote (host or host:port)
   listen               Default listen address for --serve (e.g. :22022)
+
+Local secrets are stored encrypted in $XDG_CONFIG_HOME/ttrun/secrets.yaml
+(values encrypted with AES-256-GCM). Cached vault secrets live in
+$XDG_CONFIG_HOME/ttrun/cache.yaml. The encryption key is generated on first
+use and stored in the OS keychain (service "se.tt.ttrun") with a yearly
+rotation; on rotation, all values are re-encrypted automatically.
 
 Environment variables:
   TTRUN_PROFILE        Default profile (overridden by --profile, overrides env file front matter)
@@ -501,7 +521,7 @@ func run() error {
 	}
 
 	if remote != "" {
-		return runRemote(remote, envFile, cmdArgs, f.Profile, f.Verbose, f.Debug)
+		return runRemote(remote, envFile, cmdArgs, f.Profile, f.Debug)
 	}
 
 	ef, err := parseEnvFile(envFile)
@@ -519,17 +539,7 @@ func run() error {
 		return err
 	}
 
-	dir := storeDir()
-
-	needsStore := hasPassRefs(entries) || (cfg.Cache && len(collectVaultRefs(entries)) > 0)
-	if needsStore {
-		err = ensureStore(dir, f.Verbose)
-		if err != nil {
-			return err
-		}
-	}
-
-	resolver := newResolver(dir, cfg, f.Verbose)
+	resolver := newResolver(keyProvider(), cfg, f.Verbose)
 
 	resolved, err := resolveSecrets(entries, resolver)
 	if err != nil {
@@ -547,19 +557,30 @@ func run() error {
 	return execCommand(cmdArgs, resolved, f.Verbose)
 }
 
-func runSet(args []string, verbose bool) error {
+func runSet(args []string, _ bool) error {
 	if len(args) != 1 {
 		return errors.New("usage: ttrun set <secret-path>")
 	}
 
-	dir := storeDir()
+	path := args[0]
 
-	err := ensureStore(dir, verbose)
+	value, err := readPassword(fmt.Sprintf("Enter secret for %s: ", path))
 	if err != nil {
 		return err
 	}
 
-	return setSecret(args[0], dir, verbose)
+	confirm, err := readPassword(fmt.Sprintf("Confirm secret for %s: ", path))
+	if err != nil {
+		return err
+	}
+
+	if value != confirm {
+		return errors.New("secrets do not match")
+	}
+
+	store := newEncryptedStore(secretsPath(), keyProvider())
+
+	return store.put(path, value)
 }
 
 func runConfigure(args []string, profileName string) error {
@@ -657,43 +678,47 @@ func runProfile(args []string) error {
 	return saveProfiles(profiles)
 }
 
-func runLs(args []string, verbose bool) error {
+func runLs(args []string, _ bool) error {
 	if len(args) > 1 {
-		return errors.New("usage: ttrun ls [subfolder]")
+		return errors.New("usage: ttrun ls [prefix]")
 	}
 
-	dir := storeDir()
-
-	passArgs := []string{"ls"}
+	prefix := ""
 	if len(args) == 1 {
-		passArgs = append(passArgs, args[0])
+		prefix = args[0]
 	}
 
-	cmd := passCmd(dir, verbose, passArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	store := newEncryptedStore(secretsPath(), keyProvider())
 
-	err := cmd.Run()
+	names, err := store.list(prefix)
 	if err != nil {
-		return fmt.Errorf("list secrets: %w", err)
+		return err
+	}
+
+	for _, n := range names {
+		fmt.Println(n)
 	}
 
 	return nil
 }
 
-func runGet(args []string, verbose bool) error {
+func runGet(args []string, _ bool) error {
 	if len(args) != 1 {
 		return errors.New("usage: ttrun get <secret-path>")
 	}
 
-	dir := storeDir()
+	store := newEncryptedStore(secretsPath(), keyProvider())
 
-	secret, err := passShow(dir, args[0], verbose)
+	value, err := store.get(args[0])
+	if errors.Is(err, errStoreNotFound) {
+		return fmt.Errorf("get secret %q: not found", args[0])
+	}
+
 	if err != nil {
 		return fmt.Errorf("get secret %q: %w", args[0], err)
 	}
 
-	fmt.Println(secret)
+	fmt.Println(value)
 
 	return nil
 }
@@ -726,16 +751,7 @@ func runDirenv(args []string, verbose bool, profileName string) error {
 		return err
 	}
 
-	dir := storeDir()
-
-	if hasPassRefs(entries) {
-		err = ensureStore(dir, verbose)
-		if err != nil {
-			return err
-		}
-	}
-
-	resolver := newResolver(dir, cfg, verbose)
+	resolver := newResolver(keyProvider(), cfg, verbose)
 	resolver.nonInteractive = true
 
 	for _, e := range entries {
@@ -766,7 +782,7 @@ func runDirenvHook() error {
 	return nil
 }
 
-func hasPassRefs(entries []envEntry) bool {
+func hasLocalRefs(entries []envEntry) bool {
 	for _, e := range entries {
 		if !strings.Contains(e.value, "{{") {
 			continue
@@ -790,7 +806,7 @@ func hasPassRefs(entries []envEntry) bool {
 			ref := rest[:j]
 			rest = rest[j+2:]
 
-			if strings.HasPrefix(ref, "pass://") {
+			if strings.HasPrefix(ref, "local://") {
 				return true
 			}
 		}
@@ -1041,16 +1057,18 @@ func substituteEntryVars(entries []envEntry, vars map[string]string) ([]envEntry
 }
 
 type resolver struct {
-	passDir        string
+	secrets        *encryptedStore
+	cache          *encryptedStore
 	cfg            config
 	vaultCache     map[string]map[string]string
 	nonInteractive bool
 	verbose        bool
 }
 
-func newResolver(passDir string, cfg config, verbose bool) *resolver {
+func newResolver(keyFn func() (keyringEntry, error), cfg config, verbose bool) *resolver {
 	return &resolver{
-		passDir:    passDir,
+		secrets:    newEncryptedStore(secretsPath(), keyFn),
+		cache:      newEncryptedStore(cachePath(), keyFn),
 		cfg:        cfg,
 		vaultCache: make(map[string]map[string]string),
 		verbose:    verbose,
@@ -1062,22 +1080,38 @@ func (r *resolver) resolve(ref string) (string, error) {
 		return r.resolveVault(ref)
 	}
 
-	if !strings.HasPrefix(ref, "pass://") {
-		return "", fmt.Errorf("secret reference %q uses deprecated format; update to {{pass://%s}}", ref, ref)
+	if !strings.HasPrefix(ref, "local://") {
+		return "", fmt.Errorf("secret reference %q has no recognised scheme; use {{local://%s}} or {{vault://...}}", ref, ref)
 	}
 
-	path := strings.TrimPrefix(ref, "pass://")
+	path := strings.TrimPrefix(ref, "local://")
+
+	value, err := r.secrets.get(path)
+	if err == nil {
+		return value, nil
+	}
+
+	if !errors.Is(err, errStoreNotFound) {
+		return "", err
+	}
 
 	if r.nonInteractive {
-		secret, err := passShow(r.passDir, path, r.verbose)
-		if err != nil {
-			return "", fmt.Errorf("secret %q not found in store", path)
-		}
-
-		return secret, nil
+		return "", fmt.Errorf("secret %q not found in store", path)
 	}
 
-	return getOrCreateSecret(path, r.passDir, r.verbose)
+	fmt.Fprintf(os.Stderr, "ttrun: secret %q not found\n", path)
+
+	value, err = readPassword(fmt.Sprintf("Enter secret for %s: ", path))
+	if err != nil {
+		return "", err
+	}
+
+	err = r.secrets.put(path, value)
+	if err != nil {
+		return "", err
+	}
+
+	return value, nil
 }
 
 type vaultRef struct {
@@ -1124,7 +1158,10 @@ func (r *resolver) vaultAddr() (string, error) {
 		"  Or configure a default: ttrun configure default-vault-addr https://your-vault.server")
 }
 
-func vaultCachePath(addr, ref string) (string, error) {
+// vaultCacheKey returns the cache.yaml key for a vault reference under a
+// given Vault address. The form is "<host>/<mount>/<path>.<field>" so that
+// caches from different vault servers don't collide.
+func vaultCacheKey(addr, ref string) (string, error) {
 	u, err := url.Parse(addr)
 	if err != nil {
 		return "", fmt.Errorf("parse vault address: %w", err)
@@ -1132,7 +1169,7 @@ func vaultCachePath(addr, ref string) (string, error) {
 
 	trimmed := strings.TrimPrefix(ref, "vault://")
 
-	return "__cache/vault/" + u.Host + "/" + trimmed, nil
+	return u.Host + "/" + trimmed, nil
 }
 
 func (r *resolver) resolveVault(ref string) (string, error) {
@@ -1146,16 +1183,20 @@ func (r *resolver) resolveVault(ref string) (string, error) {
 		return "", err
 	}
 
-	// Check persistent pass cache before in-memory cache
+	// Check persistent cache before falling back to vault.
 	if r.cfg.Cache {
-		cp, err := vaultCachePath(addr, ref)
+		ck, err := vaultCacheKey(addr, ref)
 		if err != nil {
 			return "", err
 		}
 
-		cached, err := passShow(r.passDir, cp, r.verbose)
+		cached, err := r.cache.get(ck)
 		if err == nil {
 			return cached, nil
+		}
+
+		if !errors.Is(err, errStoreNotFound) {
+			return "", err
 		}
 	}
 
@@ -1171,15 +1212,14 @@ func (r *resolver) resolveVault(ref string) (string, error) {
 		r.vaultCache[cacheKey] = fields
 	}
 
-	// Persist all fields to pass cache
 	if r.cfg.Cache {
 		for fieldName, fieldVal := range fields {
-			cp, err := vaultCachePath(addr, "vault://"+v.mount+"/"+v.path+"."+fieldName)
+			ck, err := vaultCacheKey(addr, "vault://"+v.mount+"/"+v.path+"."+fieldName)
 			if err != nil {
 				return "", err
 			}
 
-			err = passInsert(r.passDir, cp, fieldVal, r.verbose)
+			err = r.cache.put(ck, fieldVal)
 			if err != nil {
 				return "", fmt.Errorf("cache vault secret: %w", err)
 			}
@@ -1263,14 +1303,7 @@ func runPull(args []string, verbose bool, profileName string) error {
 		return nil
 	}
 
-	dir := storeDir()
-
-	err = ensureStore(dir, verbose)
-	if err != nil {
-		return err
-	}
-
-	r := newResolver(dir, cfg, verbose)
+	r := newResolver(keyProvider(), cfg, verbose)
 
 	addr, err := r.vaultAddr()
 	if err != nil {
@@ -1304,12 +1337,12 @@ func runPull(args []string, verbose bool, profileName string) error {
 		}
 
 		for fieldName, fieldVal := range fields {
-			cp, err := vaultCachePath(addr, "vault://"+pk.mount+"/"+pk.path+"."+fieldName)
+			ck, err := vaultCacheKey(addr, "vault://"+pk.mount+"/"+pk.path+"."+fieldName)
 			if err != nil {
 				return err
 			}
 
-			err = passInsert(dir, cp, fieldVal, verbose)
+			err = r.cache.put(ck, fieldVal)
 			if err != nil {
 				return fmt.Errorf("cache vault secret: %w", err)
 			}
@@ -1375,50 +1408,6 @@ func resolveSecrets(entries []envEntry, r *resolver) ([]string, error) {
 	return env, nil
 }
 
-type gpgKey struct {
-	fingerprint string
-	uid         string
-}
-
-func listSecretKeys(verbose bool) ([]gpgKey, error) {
-	cmd := exec.Command("gpg", "--list-secret-keys", "--with-colons")
-
-	setupCmdEnv(cmd, verbose, nil)
-
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("list GPG secret keys: %w", err)
-	}
-
-	var keys []gpgKey
-
-	var currentFpr string
-
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Split(line, ":")
-
-		switch fields[0] {
-		case "fpr":
-			if currentFpr == "" {
-				currentFpr = fields[9]
-			}
-		case "uid":
-			if currentFpr != "" {
-				keys = append(keys, gpgKey{
-					fingerprint: currentFpr,
-					uid:         fields[9],
-				})
-
-				currentFpr = ""
-			}
-		case "sec":
-			currentFpr = ""
-		}
-	}
-
-	return keys, nil
-}
-
 func readPassword(prompt string) (string, error) {
 	fmt.Fprint(os.Stderr, prompt)
 
@@ -1431,114 +1420,6 @@ func readPassword(prompt string) (string, error) {
 	}
 
 	return string(pw), nil
-}
-
-func generateKey(verbose bool) (string, error) {
-	passphrase, err := readPassword("Enter passphrase for new GPG key: ")
-	if err != nil {
-		return "", err
-	}
-
-	confirm, err := readPassword("Confirm passphrase: ")
-	if err != nil {
-		return "", err
-	}
-
-	if passphrase != confirm {
-		return "", errors.New("passphrases do not match")
-	}
-
-	fmt.Fprintln(os.Stderr, "Generating a new GPG key for ttrun...")
-
-	cmd := exec.Command("gpg", "--batch",
-		"--pinentry-mode", "loopback",
-		"--passphrase-fd", "0",
-		"--quick-gen-key", "ttrun local secrets", "default", "default", "never")
-	cmd.Stdin = strings.NewReader(passphrase)
-	cmd.Stderr = os.Stderr
-
-	logCmd(cmd, verbose, nil)
-
-	err = cmd.Run()
-	if err != nil {
-		return "", fmt.Errorf("generate GPG key: %w", err)
-	}
-
-	keys, err := listSecretKeys(verbose)
-	if err != nil {
-		return "", err
-	}
-
-	for _, k := range keys {
-		if k.uid == "ttrun local secrets" {
-			return k.fingerprint, nil
-		}
-	}
-
-	return "", errors.New("could not find newly generated GPG key")
-}
-
-func promptKey(verbose bool) (string, error) {
-	keys, err := listSecretKeys(verbose)
-	if err != nil {
-		return "", err
-	}
-
-	if len(keys) == 0 {
-		fmt.Fprintln(os.Stderr, "No GPG keys found on this system.")
-		fmt.Fprint(os.Stderr, "Generate a new key for ttrun? [Y/n] ")
-
-		answer, err := readLine()
-		if err != nil {
-			return "", fmt.Errorf("read response: %w", err)
-		}
-
-		answer = strings.TrimSpace(strings.ToLower(answer))
-		if answer != "" && answer != "y" && answer != "yes" {
-			return "", errors.New("cannot initialise store without a GPG key")
-		}
-
-		return generateKey(verbose)
-	}
-
-	if len(keys) == 1 {
-		fmt.Fprintf(os.Stderr, "Found GPG key: %s\n", keys[0].uid)
-		fmt.Fprint(os.Stderr, "Use this key for ttrun? [Y/n] ")
-
-		answer, err := readLine()
-		if err != nil {
-			return "", fmt.Errorf("read response: %w", err)
-		}
-
-		answer = strings.TrimSpace(strings.ToLower(answer))
-		if answer != "" && answer != "y" && answer != "yes" {
-			return "", errors.New("cannot initialise store without a GPG key")
-		}
-
-		return keys[0].fingerprint, nil
-	}
-
-	fmt.Fprintln(os.Stderr, "Available GPG keys:")
-
-	for i, k := range keys {
-		fmt.Fprintf(os.Stderr, "  [%d] %s\n", i+1, k.uid)
-	}
-
-	fmt.Fprint(os.Stderr, "Select a key (number): ")
-
-	answer, err := readLine()
-	if err != nil {
-		return "", fmt.Errorf("read response: %w", err)
-	}
-
-	var choice int
-
-	_, err = fmt.Sscanf(strings.TrimSpace(answer), "%d", &choice)
-	if err != nil || choice < 1 || choice > len(keys) {
-		return "", fmt.Errorf("invalid selection: %q", answer)
-	}
-
-	return keys[choice-1].fingerprint, nil
 }
 
 func readLine() (string, error) {
@@ -1554,121 +1435,6 @@ func readLine() (string, error) {
 	}
 
 	return scanner.Text(), nil
-}
-
-func ensureStore(storeDir string, verbose bool) error {
-	_, err := os.Stat(storeDir)
-	if err == nil {
-		return nil
-	}
-
-	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("check store directory: %w", err)
-	}
-
-	fmt.Fprintf(os.Stderr, "ttrun: initialising password store at %s\n", storeDir)
-
-	gpgID, err := promptKey(verbose)
-	if err != nil {
-		return err
-	}
-
-	cmd := passCmd(storeDir, verbose, "init", gpgID)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-
-	err = cmd.Run()
-	if err != nil {
-		return fmt.Errorf("initialise password store: %w", err)
-	}
-
-	return nil
-}
-
-func setSecret(path, storeDir string, verbose bool) error {
-	value, err := readPassword(fmt.Sprintf("Enter secret for %s: ", path))
-	if err != nil {
-		return err
-	}
-
-	confirm, err := readPassword(fmt.Sprintf("Confirm secret for %s: ", path))
-	if err != nil {
-		return err
-	}
-
-	if value != confirm {
-		return errors.New("secrets do not match")
-	}
-
-	return passInsert(storeDir, path, value, verbose)
-}
-
-func passInsert(storeDir, path, value string, verbose bool) error {
-	cmd := passCmd(storeDir, verbose, "insert", "--multiline", "--force", path)
-	cmd.Stdin = strings.NewReader(value + "\n")
-
-	if !verbose {
-		var stderr bytes.Buffer
-
-		cmd.Stderr = &stderr
-
-		err := cmd.Run()
-		if err != nil {
-			_, _ = os.Stderr.Write(stderr.Bytes())
-
-			return fmt.Errorf("insert secret %q: %w", path, err)
-		}
-
-		return nil
-	}
-
-	err := cmd.Run()
-	if err != nil {
-		return fmt.Errorf("insert secret %q: %w", path, err)
-	}
-
-	return nil
-}
-
-func getOrCreateSecret(path, storeDir string, verbose bool) (string, error) {
-	secret, err := passShow(storeDir, path, verbose)
-	if err == nil {
-		return secret, nil
-	}
-
-	fmt.Fprintf(os.Stderr, "ttrun: secret %q not found\n", path)
-
-	value, err := readPassword(fmt.Sprintf("Enter secret for %s: ", path))
-	if err != nil {
-		return "", err
-	}
-
-	err = passInsert(storeDir, path, value, verbose)
-	if err != nil {
-		return "", err
-	}
-
-	return passShow(storeDir, path, verbose)
-}
-
-func passShow(storeDir, path string, verbose bool) (string, error) {
-	cmd := passCmd(storeDir, verbose, "show", path)
-
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-
-	return strings.TrimRight(string(out), "\n"), nil
-}
-
-func passCmd(storeDir string, verbose bool, args ...string) *exec.Cmd {
-	cmd := exec.Command("pass", args...)
-
-	setupCmdEnv(cmd, verbose, []string{"PASSWORD_STORE_DIR=" + storeDir})
-
-	return cmd
 }
 
 func execCommand(cmdArgs []string, env []string, verbose bool) error {

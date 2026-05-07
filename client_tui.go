@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -462,7 +463,6 @@ func runClientController(
 	ctl *clientCtl,
 	cmdArgs []string,
 	resolve func() ([]string, error),
-	verbose bool,
 ) {
 	var (
 		mu      sync.Mutex
@@ -525,7 +525,14 @@ func runClientController(
 			return
 		}
 
-		setupCmdEnv(cmd, verbose, env)
+		// IMPORTANT: do NOT use setupCmdEnv here. setupCmdEnv calls logCmd
+		// which, in verbose mode, prints the resolved env (including secret
+		// values) to os.Stderr. In --remote mode, the user could be running
+		// ttrun with stderr redirected to a file, which would persist
+		// secrets to disk and defeat the entire purpose of remote
+		// resolution. Assign cmd.Env directly so secrets stay in process
+		// memory only.
+		cmd.Env = append(os.Environ(), env...)
 
 		err = cmd.Start()
 		if err != nil {

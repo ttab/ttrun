@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -510,7 +511,7 @@ func TestVaultAddr(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("VAULT_ADDR", tt.envAddr)
 
-			r := newResolver("", config{DefaultVaultAddr: tt.cfgAddr}, false)
+			r := newResolver(stubKeyFn(t), config{DefaultVaultAddr: tt.cfgAddr}, false)
 
 			got, err := r.vaultAddr()
 			if tt.wantErr {
@@ -591,7 +592,7 @@ func TestParseVaultRef(t *testing.T) {
 	}
 }
 
-func TestHasPassRefs(t *testing.T) {
+func TestHasLocalRefs(t *testing.T) {
 	tests := []struct {
 		name    string
 		entries []envEntry
@@ -603,8 +604,8 @@ func TestHasPassRefs(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "pass ref",
-			entries: []envEntry{{key: "A", value: "{{pass://secret/path}}"}},
+			name:    "local ref",
+			entries: []envEntry{{key: "A", value: "{{local://secret/path}}"}},
 			want:    true,
 		},
 		{
@@ -616,12 +617,12 @@ func TestHasPassRefs(t *testing.T) {
 			name: "mixed refs",
 			entries: []envEntry{
 				{key: "A", value: "{{vault://mount/path.field}}"},
-				{key: "B", value: "{{pass://secret/path}}"},
+				{key: "B", value: "{{local://secret/path}}"},
 			},
 			want: true,
 		},
 		{
-			name:    "bare path not detected as pass",
+			name:    "bare path not detected as local",
 			entries: []envEntry{{key: "A", value: "{{secret/path}}"}},
 			want:    false,
 		},
@@ -629,7 +630,7 @@ func TestHasPassRefs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := hasPassRefs(tt.entries)
+			got := hasLocalRefs(tt.entries)
 			if got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
@@ -755,7 +756,7 @@ func TestInterpolate(t *testing.T) {
 	}
 }
 
-func TestVaultCachePath(t *testing.T) {
+func TestVaultCacheKey(t *testing.T) {
 	tests := []struct {
 		name    string
 		addr    string
@@ -767,19 +768,19 @@ func TestVaultCachePath(t *testing.T) {
 			name: "standard https",
 			addr: "https://vault.example.com",
 			ref:  "vault://secret/myapp/creds.password",
-			want: "__cache/vault/vault.example.com/secret/myapp/creds.password",
+			want: "vault.example.com/secret/myapp/creds.password",
 		},
 		{
 			name: "with port",
 			addr: "https://vault.example.com:8200",
 			ref:  "vault://mount/path.field",
-			want: "__cache/vault/vault.example.com:8200/mount/path.field",
+			want: "vault.example.com:8200/mount/path.field",
 		},
 		{
 			name: "http address",
 			addr: "http://localhost:8200",
 			ref:  "vault://kv/data.key",
-			want: "__cache/vault/localhost:8200/kv/data.key",
+			want: "localhost:8200/kv/data.key",
 		},
 		{
 			name:    "invalid addr",
@@ -791,7 +792,7 @@ func TestVaultCachePath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := vaultCachePath(tt.addr, tt.ref)
+			got, err := vaultCacheKey(tt.addr, tt.ref)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -823,8 +824,8 @@ func TestCollectVaultRefs(t *testing.T) {
 			want:    nil,
 		},
 		{
-			name:    "pass ref only",
-			entries: []envEntry{{key: "A", value: "{{pass://secret/path}}"}},
+			name:    "local ref only",
+			entries: []envEntry{{key: "A", value: "{{local://secret/path}}"}},
 			want:    nil,
 		},
 		{
@@ -853,7 +854,7 @@ func TestCollectVaultRefs(t *testing.T) {
 		{
 			name: "mixed refs",
 			entries: []envEntry{
-				{key: "A", value: "{{pass://secret/pass}}"},
+				{key: "A", value: "{{local://secret/local}}"},
 				{key: "B", value: "{{vault://m/p.f}}"},
 				{key: "C", value: "prefix-{{vault://m2/p2.f2}}-suffix"},
 			},
@@ -930,9 +931,9 @@ func TestSubstituteVars(t *testing.T) {
 		},
 		{
 			name:  "variable inside template ref",
-			value: "{{pass://${env}/secret}}",
+			value: "{{local://${env}/secret}}",
 			vars:  map[string]string{"env": "staging"},
-			want:  "{{pass://staging/secret}}",
+			want:  "{{local://staging/secret}}",
 		},
 		{
 			name:  "literal single dollar",
@@ -1199,8 +1200,8 @@ func TestMergeProfileConfig(t *testing.T) {
 	})
 }
 
-func TestPassPrefixMigration(t *testing.T) {
-	r := newResolver("/tmp/fake-store", config{}, false)
+func TestResolveBarePath(t *testing.T) {
+	r := newResolver(stubKeyFn(t), config{}, false)
 
 	t.Run("bare path errors with guidance", func(t *testing.T) {
 		_, err := r.resolve("secret/path")
@@ -1208,7 +1209,7 @@ func TestPassPrefixMigration(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 
-		want := `secret reference "secret/path" uses deprecated format; update to {{pass://secret/path}}`
+		want := `secret reference "secret/path" has no recognised scheme; use {{local://secret/path}} or {{vault://...}}`
 		if err.Error() != want {
 			t.Errorf("got %q, want %q", err.Error(), want)
 		}
@@ -1216,14 +1217,14 @@ func TestPassPrefixMigration(t *testing.T) {
 
 	t.Run("vault prefix passes through", func(t *testing.T) {
 		// This will fail for other reasons (no vault), but should not
-		// trigger the deprecated format error.
+		// trigger the unrecognised-scheme error.
 		_, err := r.resolve("vault://mount/path.field")
 		if err == nil {
 			return
 		}
 
-		if got := err.Error(); got == `secret reference "vault://mount/path.field" uses deprecated format; update to {{pass://vault://mount/path.field}}` {
-			t.Error("vault:// ref should not trigger deprecated format error")
+		if strings.Contains(err.Error(), "no recognised scheme") {
+			t.Errorf("vault:// ref should not trigger scheme error: %v", err)
 		}
 	})
 }
