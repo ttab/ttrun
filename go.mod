@@ -6,6 +6,7 @@ require (
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/urfave/cli/v3 v3.8.0
 	github.com/zalando/go-keyring v0.2.6
 	golang.org/x/crypto v0.50.0
 	golang.org/x/term v0.42.0

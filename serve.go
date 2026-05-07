@@ -32,6 +32,7 @@ func runServe(listen string, verbose bool) error {
 
 	program := tea.NewProgram(newTUIModel(info), tea.WithAltScreen())
 	prompter := &tuiPrompter{program: program}
+	catcher := newPanicCatcher(program)
 
 	sshCfg := &ssh.ServerConfig{
 		ServerVersion: sshVersionString("server"),
@@ -42,9 +43,16 @@ func runServe(listen string, verbose bool) error {
 
 	sshCfg.AddHostKey(hostSigner)
 
-	go acceptLoop(listener, sshCfg, prompter, verbose)
+	catcher.goroutine(func() {
+		acceptLoop(listener, sshCfg, prompter, catcher, verbose)
+	})
 
 	_, err = program.Run()
+
+	if panicErr := catcher.captured(); panicErr != nil {
+		return panicErr
+	}
+
 	if err != nil {
 		return fmt.Errorf("run tui: %w", err)
 	}
@@ -110,7 +118,7 @@ func formatPeer(addr, hostname string) string {
 	return hostname + " (" + addr + ")"
 }
 
-func acceptLoop(listener net.Listener, sshCfg *ssh.ServerConfig, prompter *tuiPrompter, verbose bool) {
+func acceptLoop(listener net.Listener, sshCfg *ssh.ServerConfig, prompter *tuiPrompter, catcher *panicCatcher, verbose bool) {
 	for {
 		nConn, err := listener.Accept()
 		if err != nil {
@@ -119,11 +127,15 @@ func acceptLoop(listener net.Listener, sshCfg *ssh.ServerConfig, prompter *tuiPr
 			return
 		}
 
-		go handleServerConn(nConn, sshCfg, prompter, verbose)
+		conn := nConn
+
+		catcher.goroutine(func() {
+			handleServerConn(conn, sshCfg, prompter, catcher, verbose)
+		})
 	}
 }
 
-func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompter, verbose bool) {
+func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompter, catcher *panicCatcher, verbose bool) {
 	conn, chans, reqs, err := ssh.NewServerConn(nConn, cfg)
 	if err != nil {
 		prompter.logf("warn", "handshake from %s: %v", nConn.RemoteAddr(), err)
@@ -134,7 +146,7 @@ func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompt
 
 	defer func() { _ = conn.Close() }()
 
-	go ssh.DiscardRequests(reqs)
+	catcher.goroutine(func() { ssh.DiscardRequests(reqs) })
 
 	fp := ""
 	clientHost := ""
@@ -181,8 +193,16 @@ func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompt
 			continue
 		}
 
-		go handleSessionRequests(chReqs)
-		go handleSessionChannel(ch, prompter, verbose)
+		channel := ch
+		channelReqs := chReqs
+
+		catcher.goroutine(func() {
+			handleSessionRequests(channelReqs)
+		})
+
+		catcher.goroutine(func() {
+			handleSessionChannel(channel, prompter, verbose)
+		})
 	}
 
 	prompter.logf("info", "session closed from %s", peer)

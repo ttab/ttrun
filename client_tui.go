@@ -457,10 +457,13 @@ func pumpLines(r io.Reader, program *tea.Program, stream string) {
 
 // runClientController owns the child-process lifecycle. It reacts to actions
 // from the TUI (restart, quit) and forwards lifecycle events back to the
-// program.
+// program. The catcher wraps the auxiliary goroutines (stdout/stderr pumps,
+// the child wait) so that a panic in any of them tears the TUI down
+// gracefully and surfaces the panic on a clean terminal.
 func runClientController(
 	program *tea.Program,
 	ctl *clientCtl,
+	catcher *panicCatcher,
 	cmdArgs []string,
 	resolve func() ([]string, error),
 ) {
@@ -549,10 +552,10 @@ func runClientController(
 
 		program.Send(childStartedMsg{pid: cmd.Process.Pid})
 
-		go pumpLines(stdoutR, program, "stdout")
-		go pumpLines(stderrR, program, "stderr")
+		catcher.goroutine(func() { pumpLines(stdoutR, program, "stdout") })
+		catcher.goroutine(func() { pumpLines(stderrR, program, "stderr") })
 
-		go func() {
+		catcher.goroutine(func() {
 			err := cmd.Wait()
 
 			code := 0
@@ -570,7 +573,7 @@ func runClientController(
 			close(ds)
 			doneSig = nil
 			mu.Unlock()
-		}()
+		})
 	}
 
 	startChild()

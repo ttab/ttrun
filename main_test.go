@@ -1,228 +1,226 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 )
 
-func TestParseFlags(t *testing.T) {
+// runRecord captures the state of the command tree at action time so tests
+// can assert flag and arg parsing without actually executing actions.
+type runRecord struct {
+	verbose  bool
+	profile  string
+	remote   string
+	remoteOK bool
+	envFile  string
+	debug    bool
+	cmdArgs  []string
+
+	subcommand     string
+	subcommandArgs []string
+}
+
+// runWithRecorder builds the app, swaps every action with a recorder, and
+// runs the given argv against it. It returns what would have been parsed.
+func runWithRecorder(t *testing.T, argv []string) (runRecord, error) {
+	t.Helper()
+
+	var rec runRecord
+
+	runRecorder := func(_ context.Context, cmd *cli.Command) error {
+		rec.verbose = cmd.Bool(flagVerbose)
+		rec.profile = cmd.String(flagProfile)
+		rec.remote = cmd.String(flagRemote)
+		rec.remoteOK = cmd.IsSet(flagRemote)
+		rec.envFile = cmd.String(flagEnv)
+		rec.debug = cmd.Bool(flagDebug)
+		rec.cmdArgs = append([]string(nil), cmd.Args().Slice()...)
+
+		return nil
+	}
+
+	subRecord := func(name string) cli.ActionFunc {
+		return func(_ context.Context, cmd *cli.Command) error {
+			rec.subcommand = name
+			rec.subcommandArgs = append([]string(nil), cmd.Args().Slice()...)
+			rec.verbose = cmd.Bool(flagVerbose)
+			rec.profile = cmd.String(flagProfile)
+			rec.envFile = cmd.String(flagEnv)
+
+			return nil
+		}
+	}
+
+	app := newApp()
+
+	for _, sub := range app.Commands {
+		name := sub.Name
+
+		if name == runSubcommandName {
+			sub.Action = runRecorder
+
+			continue
+		}
+
+		sub.Action = subRecord(name)
+
+		for _, child := range sub.Commands {
+			child.Action = subRecord(name + " " + child.Name)
+		}
+	}
+
+	rewritten := rewriteArgsForRun(append([]string{"ttrun"}, argv...))
+
+	err := app.Run(context.Background(), rewritten)
+
+	return rec, err
+}
+
+func TestCLIParse(t *testing.T) {
 	tests := []struct {
-		name        string
-		args        []string
-		wantArgs    []string
-		wantHelp    bool
-		wantVerbose bool
-		wantDebug   bool
-		wantProfile string
+		name string
+		args []string
+		want runRecord
 	}{
 		{
-			name:     "no flags",
-			args:     []string{"--", "echo"},
-			wantArgs: []string{"--", "echo"},
+			name: "default action no flags",
+			args: []string{"--", "echo"},
+			want: runRecord{envFile: "ttrun.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:        "-v before separator",
-			args:        []string{"-v", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantVerbose: true,
+			name: "verbose short flag",
+			args: []string{"-v", "--", "echo"},
+			want: runRecord{verbose: true, envFile: "ttrun.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:        "--verbose before separator",
-			args:        []string{"--verbose", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantVerbose: true,
+			name: "envfile flag",
+			args: []string{"-e", "foo.env", "--", "echo"},
+			want: runRecord{envFile: "foo.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:     "-v after separator kept",
-			args:     []string{"--", "cmd", "-v"},
-			wantArgs: []string{"--", "cmd", "-v"},
+			name: "envfile flag equal form",
+			args: []string{"--env=foo.env", "--", "echo"},
+			want: runRecord{envFile: "foo.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:        "-v with subcommand",
-			args:        []string{"-v", "set", "secret/path"},
-			wantArgs:    []string{"set", "secret/path"},
-			wantVerbose: true,
+			name: "profile and remote",
+			args: []string{"-p", "staging", "--remote=host:22022", "--", "echo"},
+			want: runRecord{profile: "staging", remote: "host:22022", remoteOK: true, envFile: "ttrun.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:        "-v after envfile",
-			args:        []string{"custom.env", "-v", "--", "echo"},
-			wantArgs:    []string{"custom.env", "--", "echo"},
-			wantVerbose: true,
+			name: "remote empty disables default",
+			args: []string{"--remote=", "--", "echo"},
+			want: runRecord{remote: "", remoteOK: true, envFile: "ttrun.env", cmdArgs: []string{"echo"}},
 		},
 		{
-			name:     "-h",
-			args:     []string{"-h"},
-			wantHelp: true,
+			name: "debug without command",
+			args: []string{"-d"},
+			want: runRecord{debug: true, envFile: "ttrun.env"},
 		},
 		{
-			name:     "--help",
-			args:     []string{"--help"},
-			wantHelp: true,
+			name: "debug with envfile and no command",
+			args: []string{"-d", "-e", "foo.env"},
+			want: runRecord{debug: true, envFile: "foo.env"},
 		},
 		{
-			name:     "-h after subcommand",
-			args:     []string{"set", "-h"},
-			wantArgs: []string{"set"},
-			wantHelp: true,
+			name: "command flags after -- preserved",
+			args: []string{"--", "ls", "-la"},
+			want: runRecord{envFile: "ttrun.env", cmdArgs: []string{"ls", "-la"}},
 		},
 		{
-			name:     "--help after separator ignored",
-			args:     []string{"custom.env", "--", "--help"},
-			wantArgs: []string{"custom.env", "--", "--help"},
+			name: "set subcommand",
+			args: []string{"set", "external/key"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "set", subcommandArgs: []string{"external/key"}},
 		},
 		{
-			name:        "combined flags",
-			args:        []string{"-v", "--help"},
-			wantHelp:    true,
-			wantVerbose: true,
+			name: "ls subcommand with prefix",
+			args: []string{"ls", "external"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "ls", subcommandArgs: []string{"external"}},
 		},
 		{
-			name: "no args",
-			args: []string{},
+			name: "configure with persistent --profile",
+			args: []string{"-p", "staging", "configure", "cache", "true"},
+			want: runRecord{profile: "staging", envFile: "ttrun.env", subcommand: "configure", subcommandArgs: []string{"cache", "true"}},
 		},
 		{
-			name:        "--profile=name",
-			args:        []string{"--profile=staging", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantProfile: "staging",
+			name: "profile set",
+			args: []string{"profile", "set", "customer0", "some_var", "hello"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "profile set", subcommandArgs: []string{"customer0", "some_var", "hello"}},
 		},
 		{
-			name:        "--profile name",
-			args:        []string{"--profile", "staging", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantProfile: "staging",
+			name: "direnv default action",
+			args: []string{"direnv", "myapp.env"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "direnv", subcommandArgs: []string{"myapp.env"}},
 		},
 		{
-			name:        "-p=name",
-			args:        []string{"-p=staging", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantProfile: "staging",
+			name: "direnv hook",
+			args: []string{"direnv", "hook"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "direnv hook"},
 		},
 		{
-			name:        "-p name",
-			args:        []string{"-p", "staging", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantProfile: "staging",
-		},
-		{
-			name:        "-p with other flags",
-			args:        []string{"-v", "-p", "prod", "--", "echo"},
-			wantArgs:    []string{"--", "echo"},
-			wantVerbose: true,
-			wantProfile: "prod",
-		},
-		{
-			name:     "-p after separator kept",
-			args:     []string{"--", "cmd", "-p", "val"},
-			wantArgs: []string{"--", "cmd", "-p", "val"},
-		},
-		{
-			name:      "-d before separator",
-			args:      []string{"-d", "custom.env"},
-			wantArgs:  []string{"custom.env"},
-			wantDebug: true,
-		},
-		{
-			name:      "--debug before separator",
-			args:      []string{"--debug", "--", "echo"},
-			wantArgs:  []string{"--", "echo"},
-			wantDebug: true,
-		},
-		{
-			name:     "-d after separator kept",
-			args:     []string{"--", "cmd", "-d"},
-			wantArgs: []string{"--", "cmd", "-d"},
-		},
-		{
-			name:     "--serve",
-			args:     []string{"--serve"},
-			wantArgs: nil,
-		},
-		{
-			name:     "--listen=:1234",
-			args:     []string{"--serve", "--listen=:1234"},
-			wantArgs: nil,
-		},
-		{
-			name:     "--remote=host:22022",
-			args:     []string{"--remote=host:22022", "--", "echo"},
-			wantArgs: []string{"--", "echo"},
-		},
-		{
-			name:     "--remote host (split form)",
-			args:     []string{"--remote", "host", "--", "echo"},
-			wantArgs: []string{"--", "echo"},
-		},
-		{
-			name:     "--remote= disables default",
-			args:     []string{"--remote=", "--", "echo"},
-			wantArgs: []string{"--", "echo"},
+			name: "serve",
+			args: []string{"serve"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "serve"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f, got := parseFlags(tt.args)
-
-			if f.Help != tt.wantHelp {
-				t.Errorf("Help = %v, want %v", f.Help, tt.wantHelp)
+			got, err := runWithRecorder(t, tt.args)
+			if err != nil {
+				t.Fatalf("run: %v", err)
 			}
 
-			if f.Verbose != tt.wantVerbose {
-				t.Errorf("Verbose = %v, want %v", f.Verbose, tt.wantVerbose)
+			if got.verbose != tt.want.verbose {
+				t.Errorf("verbose = %v, want %v", got.verbose, tt.want.verbose)
 			}
 
-			if f.Debug != tt.wantDebug {
-				t.Errorf("Debug = %v, want %v", f.Debug, tt.wantDebug)
+			if got.profile != tt.want.profile {
+				t.Errorf("profile = %q, want %q", got.profile, tt.want.profile)
 			}
 
-			if f.Profile != tt.wantProfile {
-				t.Errorf("Profile = %q, want %q", f.Profile, tt.wantProfile)
+			if got.remote != tt.want.remote || got.remoteOK != tt.want.remoteOK {
+				t.Errorf("remote = %q (set=%v), want %q (set=%v)",
+					got.remote, got.remoteOK, tt.want.remote, tt.want.remoteOK)
 			}
 
-			if len(got) != len(tt.wantArgs) {
-				t.Fatalf("args = %v, want %v", got, tt.wantArgs)
+			if got.envFile != tt.want.envFile {
+				t.Errorf("envFile = %q, want %q", got.envFile, tt.want.envFile)
 			}
 
-			for i := range got {
-				if got[i] != tt.wantArgs[i] {
-					t.Errorf("args[%d] = %q, want %q", i, got[i], tt.wantArgs[i])
-				}
+			if got.debug != tt.want.debug {
+				t.Errorf("debug = %v, want %v", got.debug, tt.want.debug)
 			}
+
+			if got.subcommand != tt.want.subcommand {
+				t.Errorf("subcommand = %q, want %q", got.subcommand, tt.want.subcommand)
+			}
+
+			assertSliceEq(t, "cmdArgs", got.cmdArgs, tt.want.cmdArgs)
+			assertSliceEq(t, "subcommandArgs", got.subcommandArgs, tt.want.subcommandArgs)
 		})
 	}
 }
 
-func TestParseFlagsRemoteServe(t *testing.T) {
-	t.Run("--serve sets Serve", func(t *testing.T) {
-		f, _ := parseFlags([]string{"--serve"})
-		if !f.Serve {
-			t.Errorf("Serve = false, want true")
-		}
-	})
+func assertSliceEq(t *testing.T, label string, got, want []string) {
+	t.Helper()
 
-	t.Run("--listen sets Listen and ListenSet", func(t *testing.T) {
-		f, _ := parseFlags([]string{"--serve", "--listen=:9999"})
-		if f.Listen != ":9999" || !f.ListenSet {
-			t.Errorf("Listen=%q ListenSet=%v, want :9999 true", f.Listen, f.ListenSet)
-		}
-	})
+	if len(got) != len(want) {
+		t.Errorf("%s = %v, want %v", label, got, want)
 
-	t.Run("--remote=value sets Remote and RemoteSet", func(t *testing.T) {
-		f, _ := parseFlags([]string{"--remote=host:1234", "--", "echo"})
-		if f.Remote != "host:1234" || !f.RemoteSet {
-			t.Errorf("Remote=%q RemoteSet=%v, want host:1234 true", f.Remote, f.RemoteSet)
-		}
-	})
+		return
+	}
 
-	t.Run("--remote= empty value still marks RemoteSet", func(t *testing.T) {
-		f, _ := parseFlags([]string{"--remote=", "--", "echo"})
-		if f.Remote != "" || !f.RemoteSet {
-			t.Errorf("Remote=%q RemoteSet=%v, want empty true", f.Remote, f.RemoteSet)
+	for i := range got {
+		if got[i] != want[i] {
+			t.Errorf("%s[%d] = %q, want %q", label, i, got[i], want[i])
 		}
-	})
+	}
 }
 
 func TestHostnameFromSSHVersion(t *testing.T) {
@@ -286,80 +284,6 @@ func TestEnsureRemotePort(t *testing.T) {
 			got := ensureRemotePort(tt.in)
 			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestParseArgs(t *testing.T) {
-	tests := []struct {
-		name    string
-		args    []string
-		envFile string
-		cmdArgs []string
-		wantErr bool
-	}{
-		{
-			name:    "default env file",
-			args:    []string{"--", "echo", "hello"},
-			envFile: "ttrun.env",
-			cmdArgs: []string{"echo", "hello"},
-		},
-		{
-			name:    "custom env file",
-			args:    []string{"custom.env", "--", "echo"},
-			envFile: "custom.env",
-			cmdArgs: []string{"echo"},
-		},
-		{
-			name:    "missing separator",
-			args:    []string{"echo", "hello"},
-			wantErr: true,
-		},
-		{
-			name:    "no command after separator",
-			args:    []string{"--"},
-			wantErr: true,
-		},
-		{
-			name:    "too many args before separator",
-			args:    []string{"a", "b", "--", "echo"},
-			wantErr: true,
-		},
-		{
-			name:    "empty args",
-			args:    []string{},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			envFile, cmdArgs, err := parseArgs(tt.args)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if envFile != tt.envFile {
-				t.Errorf("envFile = %q, want %q", envFile, tt.envFile)
-			}
-
-			if len(cmdArgs) != len(tt.cmdArgs) {
-				t.Fatalf("cmdArgs = %v, want %v", cmdArgs, tt.cmdArgs)
-			}
-
-			for i := range cmdArgs {
-				if cmdArgs[i] != tt.cmdArgs[i] {
-					t.Errorf("cmdArgs[%d] = %q, want %q", i, cmdArgs[i], tt.cmdArgs[i])
-				}
 			}
 		})
 	}

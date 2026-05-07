@@ -63,11 +63,18 @@ func runRemote(addr, envFile string, cmdArgs []string, profileFlag string, debug
 	model := newClientModel(info, ctl)
 
 	program := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	catcher := newPanicCatcher(program)
 
-	go runClientSession(program, ctl, addr, signer, envFile, cmdArgs, profileFlag)
+	catcher.goroutine(func() {
+		runClientSession(program, ctl, catcher, addr, signer, envFile, cmdArgs, profileFlag)
+	})
 
 	_, err = program.Run()
 	close(ctl.actions)
+
+	if panicErr := catcher.captured(); panicErr != nil {
+		return panicErr
+	}
 
 	if err != nil {
 		return fmt.Errorf("run tui: %w", err)
@@ -113,6 +120,7 @@ func runRemoteDebug(addr string, signer ssh.Signer, envFile, profileFlag string)
 func runClientSession(
 	program *tea.Program,
 	ctl *clientCtl,
+	catcher *panicCatcher,
 	addr string,
 	signer ssh.Signer,
 	envFile string,
@@ -154,7 +162,7 @@ func runClientSession(
 		hostFp:     remoteHostFingerprint(addr),
 	})
 
-	runClientController(program, ctl, cmdArgs, resolve)
+	runClientController(program, ctl, catcher, cmdArgs, resolve)
 }
 
 // newSessionResolver wires up the SSH session for line-delimited JSON

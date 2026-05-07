@@ -16,23 +16,28 @@ For Vault secrets, the `vault` CLI must be available. The local store has no ext
 ### Usage
 
 ```
-ttrun [envfile] [--profile=name] [--remote=addr] -- command [args...]
-ttrun --serve [--listen=:22022]
+ttrun [global options] -- command [args...]
+ttrun serve [--listen=:22022]
 ttrun set <secret-path>
 ttrun get <secret-path>
-ttrun ls [subfolder]
+ttrun ls [prefix]
 ttrun pull [envfile]
-ttrun configure [--profile=name] <key> <value>
+ttrun configure <key> <value>
 ttrun profile set <name> <key> <value>
 ttrun direnv [envfile]
 ttrun direnv hook
 ```
 
-Global options (can appear anywhere before `--`):
+Global options (persistent across subcommands):
 
-- `-h`, `--help` -- show usage information
-- `-v`, `--verbose` -- print each subprocess command to stderr and show their stderr output
-- `-p`, `--profile <name>` -- use a named profile for config overrides and variables
+- `-h`, `--help` — show usage information
+- `-v`, `--verbose` — print each subprocess command to stderr and show their stderr output
+- `-p`, `--profile <name>` — use a named profile for config overrides and variables
+- `--remote <addr>` — resolve via a remote `ttrun serve` instance; pass `--remote=` to override a configured default
+- `-e`, `--env <path>` — env file to read for the run action (default: `ttrun.env`)
+- `-d`, `--debug` — print resolved environment variables and exit (no command spawned)
+
+The default action (no subcommand) reads the env file, resolves secrets, and runs the command after `--`. The `--` separator is required because urfave/cli treats unknown positionals as candidate subcommand names; without `--`, `ttrun ls -la` would dispatch to the `ls` subcommand instead of running `ls -la` as a child process.
 
 `run`, `direnv`, and `pull` resolve the active profile from (highest priority first):
 
@@ -43,8 +48,6 @@ Global options (can appear anywhere before `--`):
 A warning is printed when the CLI flag or environment variable overrides a front matter profile.
 
 `configure` only targets a profile when `--profile` is explicitly passed on the command line; `TTRUN_PROFILE` and front matter are ignored.
-
-If no env file is specified, `ttrun` reads `ttrun.env` in the current directory.
 
 ### Env file format
 
@@ -152,7 +155,7 @@ values:
 
 Each value is AES-256-GCM-encrypted under a 32-byte key kept in the OS keychain (service `se.tt.ttrun`, account `storage-encryption-key`). The key entry also carries a `rotate_after` timestamp; on the next ttrun invocation past that time, ttrun automatically generates a new key, re-encrypts every entry in `secrets.yaml` and `cache.yaml` under the new key, and writes the new key to the keychain. The default rotation interval is 1 year.
 
-If a referenced secret doesn't exist, ttrun prompts you to enter a value and stores it for future use. In non-interactive contexts (`ttrun direnv`, `ttrun --serve`), missing secrets are reported as errors instead.
+If a referenced secret doesn't exist, ttrun prompts you to enter a value and stores it for future use. In non-interactive contexts (`ttrun direnv`, `ttrun serve`), missing secrets are reported as errors instead.
 
 #### Vault secrets
 
@@ -187,7 +190,7 @@ Available configuration keys:
 - `default-vault-addr` -- Vault server address to use when `VAULT_ADDR` is not set
 - `cache` -- enable persistent caching of vault secrets in `cache.yaml` (`true`/`false`, default `false`)
 - `remote` -- default remote address used when `--remote` is not given. Empty string disables.
-- `listen` -- default listen address used when `--serve` is invoked without `--listen`.
+- `listen` -- default listen address used when `serve` is invoked without `--listen`.
 
 ### Vault caching
 
@@ -284,17 +287,17 @@ direnv will now resolve your secrets and export the environment variables whenev
 
 ### Remote resolution
 
-ttrun can defer all env file parsing, profile resolution and secret lookups to a remote `ttrun --serve` instance. This is useful when secrets and Vault credentials only live on a trusted machine: the local client never sees the secret store, and only receives the resolved environment for the command it runs.
+ttrun can defer all env file parsing, profile resolution and secret lookups to a remote `ttrun serve` instance. This is useful when secrets and Vault credentials only live on a trusted machine: the local client never sees the secret store, and only receives the resolved environment for the command it runs.
 
 #### Server
 
 ```
-ttrun --serve [--listen :22022]
+ttrun serve [--listen :22022]
 ```
 
 The server listens on `:22022` by default. The first time it runs it generates an SSH host key (`~/.config/ttrun/host_ed25519`) and prints its fingerprint. It maintains a list of approved client public keys in `~/.config/ttrun/authorized_keys`.
 
-`ttrun --serve` runs an interactive TUI built with [Bubble Tea](https://github.com/charmbracelet/bubbletea). The header shows the server's hostname, listen address and host fingerprint. The body shows any pending approval (with a `(+N queued)` indicator if multiple clients hit at once) and a colour-coded activity log. Hotkeys:
+`ttrun serve` runs an interactive TUI built with [Bubble Tea](https://github.com/charmbracelet/bubbletea). The header shows the server's hostname, listen address and host fingerprint. The body shows any pending approval (with a `(+N queued)` indicator if multiple clients hit at once) and a colour-coded activity log. Hotkeys:
 
 | key | action |
 |---|---|
@@ -306,7 +309,7 @@ When an unknown client public key connects, the server shows the client's hostna
 
 The server runs resolution non-interactively: the local secrets store and any Vault credentials must be set up by the operator in advance. Missing local secrets are returned as errors instead of triggering a prompt — populate them with `ttrun set` (or `ttrun pull` for Vault) before serving.
 
-The TUI requires a real terminal. Running `ttrun --serve` under systemd or with redirected stdin/stdout will not work today.
+The TUI requires a real terminal. Running `ttrun serve` under systemd or with redirected stdin/stdout will not work today.
 
 #### Client
 
