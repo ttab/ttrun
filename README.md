@@ -399,3 +399,13 @@ ttrun reads the env file, resolves all secret references, then starts the specif
 In **local mode**, signals (INT, TERM, HUP, QUIT, USR1, USR2) are forwarded to the child process, and ttrun exits with the child's exit code.
 
 In **`--remote` mode**, the TUI handles input directly: `r` restarts and `q` quits. Signals sent to the ttrun client process are not forwarded to the child.
+
+### Using the pipeline from Go
+
+The resolution pipeline is the importable package `github.com/ttab/ttrun/resolve`, so another program can resolve an env file exactly as ttrun would, against the same profiles, configuration, local store and vault cache:
+
+```go
+entries, err := resolve.Resolve(ctx, envFileBytes, profile)
+```
+
+Each entry carries the variable name, the resolved value and the references it resolved from, so a caller can show what is being resolved without showing the values. Unlike the `ttrun` command, the package never prompts for a missing `local://` secret unless the caller passes `resolve.WithPrompt`.

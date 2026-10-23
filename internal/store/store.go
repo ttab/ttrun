@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"errors"
@@ -12,16 +12,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var errStoreNotFound = errors.New("not found")
+// ErrNotFound is returned by [Store.Get] for a name the store does not hold.
+var ErrNotFound = errors.New("not found")
 
-func secretsPath() string { return filepath.Join(ttrunConfigDir(), "secrets.yaml") }
-func cachePath() string   { return filepath.Join(ttrunConfigDir(), "cache.yaml") }
+// ConfigDir is ttrun's configuration directory, which holds the encrypted
+// stores beside ttrun's keys and profiles.
+func ConfigDir() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		dir = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+
+	return filepath.Join(dir, "ttrun")
+}
+
+// SecretsPath is the store of local:// secrets.
+func SecretsPath() string { return filepath.Join(ConfigDir(), "secrets.yaml") }
+
+// CachePath is the store of cached vault:// values.
+func CachePath() string { return filepath.Join(ConfigDir(), "cache.yaml") }
 
 // storeFilePaths is the canonical list of files whose values are encrypted
 // under the keyring's current storage key. ensureCurrentKey re-encrypts each
 // of these on rotation.
 func storeFilePaths() []string {
-	return []string{secretsPath(), cachePath()}
+	return []string{SecretsPath(), CachePath()}
 }
 
 // storeFile is the on-disk representation of an encrypted store. The KeyID
@@ -33,12 +48,12 @@ type storeFile struct {
 	Values map[string]string `yaml:"values,omitempty"`
 }
 
-// encryptedStore is a flat name → encrypted-value map persisted as a
+// Store is a flat name → encrypted-value map persisted as a
 // storeFile. It loads the file on first access and keeps a copy in memory;
 // writes go through to disk atomically.
-type encryptedStore struct {
+type Store struct {
 	path  string
-	keyFn func() (keyringEntry, error)
+	keyFn KeyFunc
 
 	mu     sync.Mutex
 	loaded bool
@@ -46,11 +61,13 @@ type encryptedStore struct {
 	values map[string]string
 }
 
-func newEncryptedStore(path string, keyFn func() (keyringEntry, error)) *encryptedStore {
-	return &encryptedStore{path: path, keyFn: keyFn}
+// New returns the store persisted at path, encrypted under the key keyFn
+// returns. Nothing is read until the first access.
+func New(path string, keyFn KeyFunc) *Store {
+	return &Store{path: path, keyFn: keyFn}
 }
 
-func (s *encryptedStore) ensureLoaded() error {
+func (s *Store) ensureLoaded() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -90,7 +107,7 @@ func (s *encryptedStore) ensureLoaded() error {
 	return nil
 }
 
-func (s *encryptedStore) checkKeyID(entryID string) error {
+func (s *Store) checkKeyID(entryID string) error {
 	if s.keyID == "" || s.keyID == entryID {
 		return nil
 	}
@@ -100,7 +117,8 @@ func (s *encryptedStore) checkKeyID(entryID string) error {
 		s.path, s.keyID, entryID)
 }
 
-func (s *encryptedStore) get(name string) (string, error) {
+// Get returns the decrypted value stored under name, or [ErrNotFound].
+func (s *Store) Get(name string) (string, error) {
 	err := s.ensureLoaded()
 	if err != nil {
 		return "", err
@@ -111,7 +129,7 @@ func (s *encryptedStore) get(name string) (string, error) {
 	s.mu.Unlock()
 
 	if !ok {
-		return "", errStoreNotFound
+		return "", ErrNotFound
 	}
 
 	entry, err := s.keyFn()
@@ -132,7 +150,8 @@ func (s *encryptedStore) get(name string) (string, error) {
 	return decryptValue(encoded, key)
 }
 
-func (s *encryptedStore) put(name, value string) error {
+// Put encrypts value and stores it under name, writing the file through.
+func (s *Store) Put(name, value string) error {
 	err := s.ensureLoaded()
 	if err != nil {
 		return err
@@ -167,9 +186,9 @@ func (s *encryptedStore) put(name, value string) error {
 	return s.persistLocked()
 }
 
-// list returns the names matching the given prefix, sorted ascending.
+// List returns the names matching the given prefix, sorted ascending.
 // An empty prefix matches everything.
-func (s *encryptedStore) list(prefix string) ([]string, error) {
+func (s *Store) List(prefix string) ([]string, error) {
 	err := s.ensureLoaded()
 	if err != nil {
 		return nil, err
@@ -191,7 +210,7 @@ func (s *encryptedStore) list(prefix string) ([]string, error) {
 	return names, nil
 }
 
-func (s *encryptedStore) persistLocked() error {
+func (s *Store) persistLocked() error {
 	out := storeFile{KeyID: s.keyID, Values: s.values}
 
 	return writeStoreFile(s.path, out)

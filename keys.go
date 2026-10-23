@@ -14,22 +14,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ttab/ttrun/internal/store"
 	"golang.org/x/crypto/ssh"
 )
 
-func ttrunConfigDir() string {
-	dir := os.Getenv("XDG_CONFIG_HOME")
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("HOME"), ".config")
-	}
-
-	return filepath.Join(dir, "ttrun")
-}
-
-func hostKeyPath() string       { return filepath.Join(ttrunConfigDir(), "host_ed25519") }
-func clientKeyPath() string     { return filepath.Join(ttrunConfigDir(), "client_ed25519") }
-func authorizedKeysPath() string { return filepath.Join(ttrunConfigDir(), "authorized_keys") }
-func knownHostsPath() string    { return filepath.Join(ttrunConfigDir(), "known_hosts") }
+func hostKeyPath() string       { return filepath.Join(store.ConfigDir(), "host_ed25519") }
+func clientKeyPath() string     { return filepath.Join(store.ConfigDir(), "client_ed25519") }
+func authorizedKeysPath() string { return filepath.Join(store.ConfigDir(), "authorized_keys") }
+func knownHostsPath() string    { return filepath.Join(store.ConfigDir(), "known_hosts") }
 
 // loadOrCreateEd25519 returns a signer for the ed25519 private key at path.
 // If the key does not exist it is generated, written to disk in OpenSSH

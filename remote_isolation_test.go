@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 )
 
@@ -16,26 +17,20 @@ import (
 // If you legitimately need one of these symbols in remote.go or
 // client_tui.go, think very hard before relaxing this list.
 func TestClientRemoteHasNoLocalStoreReferences(t *testing.T) {
+	// The local store and the resolution pipeline live in their own
+	// packages, so importing either is what touching local secret state
+	// takes.
+	forbiddenImports := map[string]string{
+		"github.com/ttab/ttrun/internal/store": "encrypted store, keychain and AES helpers",
+		"github.com/ttab/ttrun/resolve":        "local resolution pipeline",
+	}
+
+	// Package main's own helpers that drive the local pipeline.
 	forbidden := map[string]string{
-		"encryptedStore":         "encrypted store type",
-		"newEncryptedStore":      "encrypted store constructor",
-		"secretsPath":            "path to local secrets.yaml",
-		"cachePath":              "path to vault cache.yaml",
-		"keyProvider":            "lazy keychain key fetcher",
-		"ensureCurrentKey":       "keychain key load/rotate",
-		"loadKeyEntry":           "keychain read",
-		"saveKeyEntry":           "keychain write",
-		"generateKeyEntry":       "keychain key generation",
-		"loadOrCreateStorageKey": "keychain bootstrap",
-		"encryptValue":           "AES encrypt",
-		"decryptValue":           "AES decrypt",
-		"newResolver":            "local resolver constructor",
-		"resolveSecrets":         "local resolve pipeline",
-		"loadEffectiveConfig":    "profile + config merge (server-side concern)",
-		"reencryptStoreFile":     "rotation helper",
-		"vaultCacheKey":          "cache.yaml key derivation",
-		"vaultGet":               "direct vault CLI invocation",
-		"runPull":                "vault cache pre-population",
+		"loadEnvFile":      "local env file load",
+		"promptSecret":     "local secret prompt",
+		"resolveForRemote": "server-side resolution",
+		"runPull":          "vault cache pre-population",
 	}
 
 	files := []string{"remote.go", "client_tui.go"}
@@ -46,6 +41,19 @@ func TestClientRemoteHasNoLocalStoreReferences(t *testing.T) {
 		f, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
+		}
+
+		for _, imp := range f.Imports {
+			path := strings.Trim(imp.Path.Value, `"`)
+
+			reason, banned := forbiddenImports[path]
+			if !banned {
+				continue
+			}
+
+			pos := fset.Position(imp.Pos())
+			t.Errorf("%s:%d imports forbidden package %q (%s); --remote client must not touch local secret state",
+				pos.Filename, pos.Line, path, reason)
 		}
 
 		ast.Inspect(f, func(n ast.Node) bool {

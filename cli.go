@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ttab/ttrun/resolve"
 	"github.com/urfave/cli/v3"
 )
 
@@ -97,7 +98,7 @@ func runCommand() *cli.Command {
 	}
 }
 
-func actionRun(_ context.Context, cmd *cli.Command) error {
+func actionRun(ctx context.Context, cmd *cli.Command) error {
 	verbose := cmd.Bool(flagVerbose)
 	profile := cmd.String(flagProfile)
 	debug := cmd.Bool(flagDebug)
@@ -117,27 +118,17 @@ func actionRun(_ context.Context, cmd *cli.Command) error {
 		return errors.New("no command specified; use 'ttrun -- command [args...]'")
 	}
 
-	ef, err := parseEnvFile(envFile)
+	env, err := loadEnvFile(envFile, profile, verbose)
 	if err != nil {
 		return err
 	}
 
-	cfg, vars, err := loadEffectiveConfig(resolveProfile(profile, ef.profile))
+	entries, err := env.Resolve(ctx)
 	if err != nil {
 		return err
 	}
 
-	entries, err := substituteEntryVars(ef.entries, vars)
-	if err != nil {
-		return err
-	}
-
-	resolver := newResolver(keyProvider(), cfg, vars, verbose)
-
-	resolved, err := resolveSecrets(entries, resolver)
-	if err != nil {
-		return err
-	}
+	resolved := resolve.Environ(entries)
 
 	if debug {
 		for _, kv := range resolved {
@@ -155,7 +146,7 @@ func selectedRemote(cmd *cli.Command) (string, error) {
 		return cmd.String(flagRemote), nil
 	}
 
-	cfg, err := loadConfig()
+	cfg, err := resolve.LoadConfig()
 	if err != nil {
 		return "", err
 	}
@@ -176,7 +167,7 @@ func serveCommand() *cli.Command {
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			listen := cmd.String(flagListen)
 			if !cmd.IsSet(flagListen) {
-				cfg, err := loadConfig()
+				cfg, err := resolve.LoadConfig()
 				if err != nil {
 					return err
 				}

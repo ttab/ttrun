@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"crypto/rand"
@@ -9,8 +9,8 @@ import (
 )
 
 // stubKeyFn returns a key provider for tests that yields a fresh, stable
-// keyringEntry per invocation of the test (id and bytes are random per test).
-func stubKeyFn(t *testing.T) func() (keyringEntry, error) {
+// KeyEntry per invocation of the test (id and bytes are random per test).
+func stubKeyFn(t *testing.T) func() (KeyEntry, error) {
 	t.Helper()
 
 	var raw [32]byte
@@ -25,13 +25,13 @@ func stubKeyFn(t *testing.T) func() (keyringEntry, error) {
 		t.Fatalf("generate test id: %v", err)
 	}
 
-	entry := keyringEntry{
+	entry := KeyEntry{
 		ID:          id,
 		Key:         raw[:],
 		RotateAfter: time.Now().Add(time.Hour),
 	}
 
-	return func() (keyringEntry, error) {
+	return func() (KeyEntry, error) {
 		return entry, nil
 	}
 }
@@ -80,19 +80,19 @@ func TestStorePutGetList(t *testing.T) {
 
 	keyFn := stubKeyFn(t)
 
-	s := newEncryptedStore(path, keyFn)
+	s := New(path, keyFn)
 
-	err := s.put("a/one", "alpha")
+	err := s.Put("a/one", "alpha")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	err = s.put("a/two", "beta")
+	err = s.Put("a/two", "beta")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	got, err := s.get("a/one")
+	got, err := s.Get("a/one")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -101,12 +101,12 @@ func TestStorePutGetList(t *testing.T) {
 		t.Errorf("get = %q, want %q", got, "alpha")
 	}
 
-	missing, err := s.get("nope")
-	if !errors.Is(err, errStoreNotFound) {
-		t.Errorf("expected errStoreNotFound, got %v (value %q)", err, missing)
+	missing, err := s.Get("nope")
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected ErrNotFound, got %v (value %q)", err, missing)
 	}
 
-	names, err := s.list("a/")
+	names, err := s.List("a/")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -122,16 +122,16 @@ func TestStoreSurvivesProcessRestart(t *testing.T) {
 
 	keyFn := stubKeyFn(t)
 
-	s1 := newEncryptedStore(path, keyFn)
+	s1 := New(path, keyFn)
 
-	err := s1.put("hello", "world")
+	err := s1.Put("hello", "world")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	s2 := newEncryptedStore(path, keyFn)
+	s2 := New(path, keyFn)
 
-	got, err := s2.get("hello")
+	got, err := s2.Get("hello")
 	if err != nil {
 		t.Fatalf("get on fresh store: %v", err)
 	}
@@ -147,18 +147,18 @@ func TestStoreRejectsForeignKeyID(t *testing.T) {
 
 	original := stubKeyFn(t)
 
-	s1 := newEncryptedStore(path, original)
+	s1 := New(path, original)
 
-	err := s1.put("hello", "world")
+	err := s1.Put("hello", "world")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
 	other := stubKeyFn(t) // fresh id
 
-	s2 := newEncryptedStore(path, other)
+	s2 := New(path, other)
 
-	_, err = s2.get("hello")
+	_, err = s2.Get("hello")
 	if err == nil {
 		t.Fatal("expected key_id mismatch error, got nil")
 	}
@@ -172,14 +172,14 @@ func TestReencryptStoreFile(t *testing.T) {
 	oldEntry, _ := old()
 	oldKey, _ := oldEntry.keyBytes()
 
-	s := newEncryptedStore(path, old)
+	s := New(path, old)
 
-	err := s.put("a", "alpha")
+	err := s.Put("a", "alpha")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	err = s.put("b", "beta")
+	err = s.Put("b", "beta")
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -196,11 +196,11 @@ func TestReencryptStoreFile(t *testing.T) {
 		t.Fatalf("reencrypt: %v", err)
 	}
 
-	keyFn := func() (keyringEntry, error) { return newEntry, nil }
+	keyFn := func() (KeyEntry, error) { return newEntry, nil }
 
-	s2 := newEncryptedStore(path, keyFn)
+	s2 := New(path, keyFn)
 
-	got, err := s2.get("a")
+	got, err := s2.Get("a")
 	if err != nil {
 		t.Fatalf("get after reencrypt: %v", err)
 	}

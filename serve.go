@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/ttab/ttrun/resolve"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -279,23 +282,16 @@ func serveRequest(req remoteRequest, verbose bool) remoteResponse {
 // operator in advance: missing secrets are reported as errors instead of
 // prompting.
 func resolveForRemote(envFileBytes []byte, profileFlag string, verbose bool) ([]string, error) {
-	ef, err := parseEnvFileBytes(envFileBytes)
+	var opts []resolve.Option
+
+	if verbose {
+		opts = append(opts, resolve.WithTrace(os.Stderr))
+	}
+
+	entries, err := resolve.Resolve(context.Background(), envFileBytes, profileFlag, opts...)
 	if err != nil {
 		return nil, err
 	}
 
-	cfg, vars, err := loadEffectiveConfig(resolveProfile(profileFlag, ef.profile))
-	if err != nil {
-		return nil, err
-	}
-
-	entries, err := substituteEntryVars(ef.entries, vars)
-	if err != nil {
-		return nil, err
-	}
-
-	resolver := newResolver(keyProvider(), cfg, vars, verbose)
-	resolver.nonInteractive = true
-
-	return resolveSecrets(entries, resolver)
+	return resolve.Environ(entries), nil
 }
