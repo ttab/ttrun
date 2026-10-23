@@ -20,10 +20,16 @@ import (
 )
 
 type config struct {
-	DefaultVaultAddr string `json:"default_vault_addr,omitempty"`
-	Cache            bool   `json:"cache,omitempty"`
-	Remote           string `json:"remote,omitempty"`
-	Listen           string `json:"listen,omitempty"`
+	DefaultVaultAddr    string `json:"default_vault_addr,omitempty"`
+	Cache               bool   `json:"cache,omitempty"`
+	Remote              string `json:"remote,omitempty"`
+	Listen              string `json:"listen,omitempty"`
+	APIEndpointTemplate string `json:"api_endpoint_template,omitempty"`
+
+	// APIEndpoints is the merged profile-scoped map of api name → override
+	// URL. It is populated from the active profile during
+	// loadEffectiveConfig and never serialised to the global config file.
+	APIEndpoints map[string]string `json:"-"`
 }
 
 func configPath() string {
@@ -77,8 +83,10 @@ type profile struct {
 }
 
 type profileConfig struct {
-	VaultAddr string `yaml:"vault_addr,omitempty"`
-	Cache     *bool  `yaml:"cache,omitempty"`
+	VaultAddr           string            `yaml:"vault_addr,omitempty"`
+	Cache               *bool             `yaml:"cache,omitempty"`
+	APIEndpointTemplate string            `yaml:"api_endpoint_template,omitempty"`
+	APIEndpoints        map[string]string `yaml:"api_endpoints,omitempty"`
 }
 
 func profilesPath() string {
@@ -142,6 +150,17 @@ func mergeProfileConfig(base config, p profile) config {
 
 	if p.Config.Cache != nil {
 		base.Cache = *p.Config.Cache
+	}
+
+	if p.Config.APIEndpointTemplate != "" {
+		base.APIEndpointTemplate = p.Config.APIEndpointTemplate
+	}
+
+	if len(p.Config.APIEndpoints) > 0 {
+		base.APIEndpoints = make(map[string]string, len(p.Config.APIEndpoints))
+		for k, v := range p.Config.APIEndpoints {
+			base.APIEndpoints[k] = v
+		}
 	}
 
 	return base
@@ -305,6 +324,8 @@ func runConfigure(args []string, profileName string) error {
 		cfg.Remote = args[1]
 	case "listen":
 		cfg.Listen = args[1]
+	case "api-endpoint-template":
+		cfg.APIEndpointTemplate = args[1]
 	default:
 		return fmt.Errorf("unknown configuration key: %q", args[0])
 	}
@@ -334,6 +355,8 @@ func configureProfile(profileName, key, value string) error {
 		default:
 			return fmt.Errorf("cache value must be %q or %q, got %q", "true", "false", value)
 		}
+	case "api-endpoint-template":
+		p.Config.APIEndpointTemplate = value
 	default:
 		return fmt.Errorf("unknown configuration key: %q", key)
 	}
@@ -365,6 +388,58 @@ func runProfile(args []string) error {
 	}
 
 	p.Variables[key] = value
+	profiles[name] = p
+
+	return saveProfiles(profiles)
+}
+
+// runProfileAPIEndpoint sets or clears a per-profile api:// override. With
+// clear=true the override is removed; otherwise args are <profile> <api>
+// <url> and the override is recorded.
+func runProfileAPIEndpoint(args []string, clear bool) error {
+	if clear {
+		if len(args) != 2 {
+			return errors.New("usage: ttrun profile api-endpoint --clear <profile> <api>")
+		}
+	} else if len(args) != 3 {
+		return errors.New("usage: ttrun profile api-endpoint <profile> <api> <url>")
+	}
+
+	name, api := args[0], args[1]
+
+	if api == "" {
+		return errors.New("api name must not be empty")
+	}
+
+	if strings.ContainsAny(api, "/{}") {
+		return fmt.Errorf("invalid api name %q: must not contain '/', '{' or '}'", api)
+	}
+
+	profiles, err := loadProfiles()
+	if err != nil {
+		return err
+	}
+
+	p := profiles[name]
+
+	if clear {
+		if _, ok := p.Config.APIEndpoints[api]; !ok {
+			return fmt.Errorf("no api endpoint override for %q in profile %q", api, name)
+		}
+
+		delete(p.Config.APIEndpoints, api)
+
+		if len(p.Config.APIEndpoints) == 0 {
+			p.Config.APIEndpoints = nil
+		}
+	} else {
+		if p.Config.APIEndpoints == nil {
+			p.Config.APIEndpoints = make(map[string]string)
+		}
+
+		p.Config.APIEndpoints[api] = args[2]
+	}
+
 	profiles[name] = p
 
 	return saveProfiles(profiles)
@@ -443,7 +518,7 @@ func runDirenv(args []string, verbose bool, profileName string) error {
 		return err
 	}
 
-	resolver := newResolver(keyProvider(), cfg, verbose)
+	resolver := newResolver(keyProvider(), cfg, vars, verbose)
 	resolver.nonInteractive = true
 
 	for _, e := range entries {
@@ -717,16 +792,19 @@ type resolver struct {
 	secrets        *encryptedStore
 	cache          *encryptedStore
 	cfg            config
+	vars           map[string]string
 	vaultCache     map[string]map[string]string
 	nonInteractive bool
 	verbose        bool
+	apiDepth       int
 }
 
-func newResolver(keyFn func() (keyringEntry, error), cfg config, verbose bool) *resolver {
+func newResolver(keyFn func() (keyringEntry, error), cfg config, vars map[string]string, verbose bool) *resolver {
 	return &resolver{
 		secrets:    newEncryptedStore(secretsPath(), keyFn),
 		cache:      newEncryptedStore(cachePath(), keyFn),
 		cfg:        cfg,
+		vars:       vars,
 		vaultCache: make(map[string]map[string]string),
 		verbose:    verbose,
 	}
@@ -737,8 +815,12 @@ func (r *resolver) resolve(ref string) (string, error) {
 		return r.resolveVault(ref)
 	}
 
+	if strings.HasPrefix(ref, "api://") {
+		return r.resolveAPI(ref)
+	}
+
 	if !strings.HasPrefix(ref, "local://") {
-		return "", fmt.Errorf("secret reference %q has no recognised scheme; use {{local://%s}} or {{vault://...}}", ref, ref)
+		return "", fmt.Errorf("secret reference %q has no recognised scheme; use {{local://%s}}, {{vault://...}} or {{api://...}}", ref, ref)
 	}
 
 	path := strings.TrimPrefix(ref, "local://")
@@ -769,6 +851,127 @@ func (r *resolver) resolve(ref string) (string, error) {
 	}
 
 	return value, nil
+}
+
+// defaultAPIEndpointTemplate is used when neither the active profile nor
+// the global config supplies one. It encodes the standard elephant pattern
+// of "<api>.api.<base_host>" where base_host lives in Vault under a path
+// derived from the profile's ${base_path} and ${vault_prefix} variables.
+const defaultAPIEndpointTemplate = `https://${api}.api.{{vault://${base_path:secret/elephant-dev}/${vault_prefix}/env/base.base_host}}`
+
+// resolveAPI handles {{api://name}} references. It first consults the
+// active profile's APIEndpoints map for an explicit override; failing that
+// it expands the configured api-endpoint-template (falling back to
+// defaultAPIEndpointTemplate), substituting ${api} and the profile's
+// variables, then interpolating any nested {{vault://...}} or
+// {{local://...}} references in the template output.
+//
+// An optional URL-part suffix may be appended as {{api://name/part}}: the
+// base URL is resolved as above and then parsed, returning the named part
+// (scheme, host, hostname, port, path, user, password, query, fragment).
+func (r *resolver) resolveAPI(ref string) (string, error) {
+	rest := strings.TrimPrefix(ref, "api://")
+	if rest == "" {
+		return "", fmt.Errorf("invalid api reference %q: missing name", ref)
+	}
+
+	if strings.ContainsAny(rest, "{}") {
+		return "", fmt.Errorf("invalid api reference %q: name may not contain '{' or '}'", ref)
+	}
+
+	name, part, _ := strings.Cut(rest, "/")
+
+	if name == "" {
+		return "", fmt.Errorf("invalid api reference %q: missing name", ref)
+	}
+
+	if strings.Contains(part, "/") {
+		return "", fmt.Errorf("invalid api reference %q: only one URL part may be requested", ref)
+	}
+
+	base, err := r.resolveAPIBase(ref, name)
+	if err != nil {
+		return "", err
+	}
+
+	if part == "" {
+		return base, nil
+	}
+
+	return apiURLPart(ref, base, part)
+}
+
+func (r *resolver) resolveAPIBase(ref, name string) (string, error) {
+	if override, ok := r.cfg.APIEndpoints[name]; ok {
+		return override, nil
+	}
+
+	if r.apiDepth >= 8 {
+		return "", fmt.Errorf("api-endpoint-template recursion limit reached resolving %q", ref)
+	}
+
+	template := r.cfg.APIEndpointTemplate
+	if template == "" {
+		template = defaultAPIEndpointTemplate
+	}
+
+	vars := make(map[string]string, len(r.vars)+1)
+
+	for k, v := range r.vars {
+		vars[k] = v
+	}
+
+	vars["api"] = name
+
+	substituted, err := substituteVars(template, vars)
+	if err != nil {
+		return "", fmt.Errorf("expand api-endpoint-template: %w", err)
+	}
+
+	r.apiDepth++
+	defer func() { r.apiDepth-- }()
+
+	return interpolate(substituted, r.resolve)
+}
+
+func apiURLPart(ref, rawURL, part string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("parse api url for %q: %w", ref, err)
+	}
+
+	switch part {
+	case "scheme":
+		return u.Scheme, nil
+	case "host":
+		return u.Host, nil
+	case "hostname":
+		return u.Hostname(), nil
+	case "port":
+		return u.Port(), nil
+	case "path":
+		return u.Path, nil
+	case "user":
+		if u.User == nil {
+			return "", nil
+		}
+
+		return u.User.Username(), nil
+	case "password":
+		if u.User == nil {
+			return "", nil
+		}
+
+		pw, _ := u.User.Password()
+
+		return pw, nil
+	case "query":
+		return u.RawQuery, nil
+	case "fragment":
+		return u.Fragment, nil
+	default:
+		return "", fmt.Errorf("invalid api reference %q: unknown URL part %q (supported: scheme, host, hostname, port, path, user, password, query, fragment)", ref, part)
+	}
 }
 
 type vaultRef struct {
@@ -960,7 +1163,7 @@ func runPull(args []string, verbose bool, profileName string) error {
 		return nil
 	}
 
-	r := newResolver(keyProvider(), cfg, verbose)
+	r := newResolver(keyProvider(), cfg, vars, verbose)
 
 	addr, err := r.vaultAddr()
 	if err != nil {

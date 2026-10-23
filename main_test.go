@@ -435,7 +435,7 @@ func TestVaultAddr(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("VAULT_ADDR", tt.envAddr)
 
-			r := newResolver(stubKeyFn(t), config{DefaultVaultAddr: tt.cfgAddr}, false)
+			r := newResolver(stubKeyFn(t), config{DefaultVaultAddr: tt.cfgAddr}, nil, false)
 
 			got, err := r.vaultAddr()
 			if tt.wantErr {
@@ -1124,8 +1124,264 @@ func TestMergeProfileConfig(t *testing.T) {
 	})
 }
 
+func TestResolveAPI(t *testing.T) {
+	t.Run("override returned without expanding template", func(t *testing.T) {
+		cfg := config{
+			APIEndpointTemplate: "https://${api}.example.com",
+			APIEndpoints:        map[string]string{"repository": "http://localhost:1080"},
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		got, err := r.resolve("api://repository")
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		if got != "http://localhost:1080" {
+			t.Errorf("got %q, want %q", got, "http://localhost:1080")
+		}
+	})
+
+	t.Run("template substitutes ${api} and profile vars", func(t *testing.T) {
+		cfg := config{
+			APIEndpointTemplate: "https://${api}.api.${base_host}",
+		}
+		vars := map[string]string{"base_host": "stage.elephant.example"}
+
+		r := newResolver(stubKeyFn(t), cfg, vars, false)
+
+		got, err := r.resolve("api://repository")
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		want := "https://repository.api.stage.elephant.example"
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("template uses default for missing var", func(t *testing.T) {
+		cfg := config{
+			APIEndpointTemplate: "https://${api}.api.${base_host:default.example}",
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		got, err := r.resolve("api://docbrowser")
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		want := "https://docbrowser.api.default.example"
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to default template when none configured", func(t *testing.T) {
+		// The default template references vault, so resolution will fail
+		// at vault lookup time. We only assert that the failure happens in
+		// the vault layer (i.e. that we did expand the default template),
+		// not in the api layer.
+		r := newResolver(stubKeyFn(t), config{}, map[string]string{"vault_prefix": "stage"}, false)
+
+		_, err := r.resolve("api://repository")
+		if err == nil {
+			t.Fatal("expected vault lookup error, got nil")
+		}
+
+		if strings.Contains(err.Error(), "no api-endpoint-template configured") {
+			t.Errorf("default template should have been used; got %v", err)
+		}
+	})
+
+	t.Run("empty name rejected", func(t *testing.T) {
+		r := newResolver(stubKeyFn(t), config{APIEndpointTemplate: "x"}, nil, false)
+
+		_, err := r.resolve("api://")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("unknown URL part rejected", func(t *testing.T) {
+		r := newResolver(stubKeyFn(t), config{APIEndpointTemplate: "https://${api}.example.com"}, nil, false)
+
+		_, err := r.resolve("api://repo/sub")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+
+		if !strings.Contains(err.Error(), "unknown URL part") {
+			t.Errorf("got %v, want unknown URL part error", err)
+		}
+	})
+
+	t.Run("multiple slashes rejected", func(t *testing.T) {
+		r := newResolver(stubKeyFn(t), config{APIEndpointTemplate: "x"}, nil, false)
+
+		_, err := r.resolve("api://repo/host/extra")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("URL parts extracted from resolved template", func(t *testing.T) {
+		cfg := config{
+			APIEndpointTemplate: "https://user:pw@${api}.api.example.com:8443/v1/things?q=1#frag",
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		cases := map[string]string{
+			"api://repository/scheme":   "https",
+			"api://repository/host":     "repository.api.example.com:8443",
+			"api://repository/hostname": "repository.api.example.com",
+			"api://repository/port":     "8443",
+			"api://repository/path":     "/v1/things",
+			"api://repository/user":     "user",
+			"api://repository/password": "pw",
+			"api://repository/query":    "q=1",
+			"api://repository/fragment": "frag",
+		}
+
+		for ref, want := range cases {
+			got, err := r.resolve(ref)
+			if err != nil {
+				t.Errorf("resolve %q: %v", ref, err)
+				continue
+			}
+
+			if got != want {
+				t.Errorf("resolve %q: got %q, want %q", ref, got, want)
+			}
+		}
+	})
+
+	t.Run("URL parts extracted from per-API override", func(t *testing.T) {
+		cfg := config{
+			APIEndpointTemplate: "https://${api}.example.com",
+			APIEndpoints:        map[string]string{"repository": "http://localhost:1080/prefix"},
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		got, err := r.resolve("api://repository/host")
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		if got != "localhost:1080" {
+			t.Errorf("got %q, want %q", got, "localhost:1080")
+		}
+	})
+
+	t.Run("nested api ref hits recursion limit", func(t *testing.T) {
+		// Template that refers back to itself via a different name; with no
+		// override this will recurse until apiDepth >= 8.
+		cfg := config{
+			APIEndpointTemplate: "{{api://${api}-next}}",
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		_, err := r.resolve("api://a")
+		if err == nil {
+			t.Fatal("expected recursion error, got nil")
+		}
+
+		if !strings.Contains(err.Error(), "recursion limit") {
+			t.Errorf("got %v, want a recursion-limit error", err)
+		}
+	})
+
+	t.Run("nested api ref resolves through override at the bottom", func(t *testing.T) {
+		// 'outer' template references {{api://inner}}; inner is overridden.
+		cfg := config{
+			APIEndpointTemplate: "wrap({{api://inner}})",
+			APIEndpoints:        map[string]string{"inner": "https://inner.example"},
+		}
+
+		r := newResolver(stubKeyFn(t), cfg, nil, false)
+
+		got, err := r.resolve("api://outer")
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		want := "wrap(https://inner.example)"
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRunProfileAPIEndpoint(t *testing.T) {
+	t.Run("set then clear round-trips", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+		err := runProfileAPIEndpoint([]string{"stage", "repository", "http://localhost:1080"}, false)
+		if err != nil {
+			t.Fatalf("set: %v", err)
+		}
+
+		profiles, err := loadProfiles()
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+
+		got := profiles["stage"].Config.APIEndpoints["repository"]
+		if got != "http://localhost:1080" {
+			t.Errorf("got %q, want %q", got, "http://localhost:1080")
+		}
+
+		err = runProfileAPIEndpoint([]string{"stage", "repository"}, true)
+		if err != nil {
+			t.Fatalf("clear: %v", err)
+		}
+
+		profiles, err = loadProfiles()
+		if err != nil {
+			t.Fatalf("load after clear: %v", err)
+		}
+
+		if _, ok := profiles["stage"].Config.APIEndpoints["repository"]; ok {
+			t.Error("expected override to be cleared")
+		}
+	})
+
+	t.Run("clear errors when no override exists", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+		err := runProfileAPIEndpoint([]string{"stage", "missing"}, true)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("set rejects wrong arg count", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+		err := runProfileAPIEndpoint([]string{"stage", "repository"}, false)
+		if err == nil {
+			t.Fatal("expected usage error, got nil")
+		}
+	})
+
+	t.Run("set rejects invalid api name", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+		err := runProfileAPIEndpoint([]string{"stage", "bad/name", "http://x"}, false)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+}
+
 func TestResolveBarePath(t *testing.T) {
-	r := newResolver(stubKeyFn(t), config{}, false)
+	r := newResolver(stubKeyFn(t), config{}, nil, false)
 
 	t.Run("bare path errors with guidance", func(t *testing.T) {
 		_, err := r.resolve("secret/path")
@@ -1133,7 +1389,7 @@ func TestResolveBarePath(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 
-		want := `secret reference "secret/path" has no recognised scheme; use {{local://secret/path}} or {{vault://...}}`
+		want := `secret reference "secret/path" has no recognised scheme; use {{local://secret/path}}, {{vault://...}} or {{api://...}}`
 		if err.Error() != want {
 			t.Errorf("got %q, want %q", err.Error(), want)
 		}

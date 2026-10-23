@@ -294,7 +294,7 @@ func resolveForRemote(envFileBytes []byte, profileFlag string, verbose bool) ([]
 		return nil, err
 	}
 
-	resolver := newResolver(keyProvider(), cfg, verbose)
+	resolver := newResolver(keyProvider(), cfg, vars, verbose)
 	resolver.nonInteractive = true
 
 	return resolveSecrets(entries, resolver)

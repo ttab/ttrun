@@ -24,6 +24,8 @@ ttrun ls [prefix]
 ttrun pull [envfile]
 ttrun configure <key> <value>
 ttrun profile set <name> <key> <value>
+ttrun profile api-endpoint <profile> <api> <url>
+ttrun profile api-endpoint --clear <profile> <api>
 ttrun direnv [envfile]
 ttrun direnv hook
 ```
@@ -169,6 +171,42 @@ If multiple references point to the same secret (same mount and path), it is onl
 
 Vault authentication is handled by the `vault` CLI (e.g. via `VAULT_TOKEN` or a prior `vault login`). The Vault address is resolved from `VAULT_ADDR`, the profile's `vault_addr`, or the global `default-vault-addr` (in that order). If none is set, ttrun exits with an error.
 
+#### API endpoints
+
+A reference like `{{api://repository}}` resolves to an API URL. It is intended for the common case of a fleet of services that share a base host and differ only by subdomain.
+
+Resolution order:
+
+1. If the active profile has an override for `repository` (set with `ttrun profile api-endpoint`), that URL is returned verbatim.
+2. Otherwise, the `api-endpoint-template` is expanded. The built-in default is:
+
+   ```
+   https://${api}.api.{{vault://${base_path:secret/elephant-dev}/${vault_prefix}/env/base.base_host}}
+   ```
+
+   The template can contain:
+   - `${api}` — replaced with the name from the reference (`repository` above)
+   - `${var}` / `${var:default}` — replaced with profile variables, same syntax as in env files
+   - `{{vault://...}}` / `{{local://...}}` — resolved as usual after substitution
+
+The built-in template only requires the profile to set `vault_prefix` (and optionally `base_path`). Override globally or per-profile when the URL shape differs, and use per-API overrides for local development:
+
+```
+# Override the template (global, or scoped to a profile)
+ttrun configure api-endpoint-template 'https://${api}.api.example.com'
+ttrun configure --profile stage api-endpoint-template 'https://${api}.api.stage.example'
+
+# Per-API override (always profile-scoped):
+ttrun profile api-endpoint stage repository http://localhost:1080
+
+# Remove a per-API override:
+ttrun profile api-endpoint --clear stage repository
+```
+
+`{{api://...}}` references nested inside an `api-endpoint-template` are allowed but capped at 8 levels of recursion to catch accidental cycles.
+
+An optional URL-part suffix may be appended to extract a single component of the resolved URL: `{{api://repository/host}}`, `{{api://repository/hostname}}`, `{{api://repository/port}}`, etc. The base URL is resolved the usual way (override or template) and then parsed with `net/url`. Supported parts: `scheme`, `host`, `hostname`, `port`, `path`, `user`, `password`, `query`, `fragment`.
+
 ### Environment variables
 
 - `TTRUN_PROFILE` -- default profile name; overridden by `--profile`, overrides env file front matter
@@ -189,8 +227,9 @@ Available configuration keys:
 
 - `default-vault-addr` -- Vault server address to use when `VAULT_ADDR` is not set
 - `cache` -- enable persistent caching of vault secrets in `cache.yaml` (`true`/`false`, default `false`)
-- `remote` -- default remote address used when `--remote` is not given. Empty string disables.
-- `listen` -- default listen address used when `serve` is invoked without `--listen`.
+- `remote` -- default remote address used when `--remote` is not given. Empty string disables. Global-only.
+- `listen` -- default listen address used when `serve` is invoked without `--listen`. Global-only.
+- `api-endpoint-template` -- template expanded by `{{api://...}}` references (see below). Has a built-in default; setting this overrides it. Settable globally and per-profile.
 
 ### Vault caching
 

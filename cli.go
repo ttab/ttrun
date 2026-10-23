@@ -18,6 +18,7 @@ const (
 	flagEnv     = "env"
 	flagDebug   = "debug"
 	flagListen  = "listen"
+	flagClear   = "clear"
 )
 
 const ttrunUsageDescription = `Resolves env-file references like {{local://path}} (a value from the local
@@ -131,7 +132,7 @@ func actionRun(_ context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	resolver := newResolver(keyProvider(), cfg, verbose)
+	resolver := newResolver(keyProvider(), cfg, vars, verbose)
 
 	resolved, err := resolveSecrets(entries, resolver)
 	if err != nil {
@@ -241,7 +242,7 @@ func configureCommand() *cli.Command {
 		Name:        "configure",
 		Usage:       "set a configuration value",
 		ArgsUsage:   "<key> <value>",
-		Description: "Available keys: default-vault-addr, cache, remote, listen.\nWith --profile=name, the change applies to that profile only.",
+		Description: "Available keys: default-vault-addr, cache, remote, listen, api-endpoint-template.\nWith --profile=name, the change applies to that profile only.\n(remote and listen are global-only.)",
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			profile := ""
 			if cmd.IsSet(flagProfile) {
@@ -265,6 +266,20 @@ func profileCommand() *cli.Command {
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					args := append([]string{"set"}, cmd.Args().Slice()...)
 					return runProfile(args)
+				},
+			},
+			{
+				Name:      "api-endpoint",
+				Usage:     "set or clear a profile-scoped api:// endpoint override",
+				ArgsUsage: "<profile> <api> <url>   (use --clear <profile> <api> to remove)",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:  flagClear,
+						Usage: "remove the override for <profile> <api>",
+					},
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					return runProfileAPIEndpoint(cmd.Args().Slice(), cmd.Bool(flagClear))
 				},
 			},
 		},
