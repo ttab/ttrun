@@ -385,6 +385,16 @@ func applyImport(plan importPlan, keyFn store.KeyFunc) error {
 // parseRecipients turns -r values and the lines of -R files into age
 // recipients. Both native age keys and SSH public keys are accepted.
 func parseRecipients(values, files []string) ([]age.Recipient, error) {
+	lines, err := recipientLines(values, files)
+	if err != nil {
+		return nil, err
+	}
+
+	return parseRecipientLines(lines)
+}
+
+// recipientLines collects -r values and the non-comment lines of -R files.
+func recipientLines(values, files []string) ([]string, error) {
 	lines := slices.Clone(values)
 
 	for _, path := range files {
@@ -403,6 +413,10 @@ func parseRecipients(values, files []string) ([]age.Recipient, error) {
 		}
 	}
 
+	return lines, nil
+}
+
+func parseRecipientLines(lines []string) ([]age.Recipient, error) {
 	out := make([]age.Recipient, 0, len(lines))
 
 	for _, line := range lines {
@@ -528,6 +542,108 @@ func readTTYPassword(prompt string) (string, error) {
 	return string(pw), nil
 }
 
+// defaultRecipientLines is what export encrypts to without -r/-R: the
+// default SSH public key, or failing that the usable keys in the SSH agent.
+func defaultRecipientLines() ([]string, error) {
+	pubPath, ok := defaultSSHKey(".pub")
+	if ok {
+		fmt.Fprintf(os.Stderr, "ttrun: encrypting to %s\n", pubPath)
+
+		return recipientLines(nil, []string{pubPath})
+	}
+
+	ag, closeAgent, err := connectAgent()
+	if err != nil {
+		return nil, err
+	}
+
+	var keys []ssh.PublicKey
+
+	if ag != nil {
+		defer closeAgent()
+
+		keys, err = agentKeys(ag)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(keys) == 0 {
+		return nil, errors.New("no ~/.ssh/id_ed25519.pub or ~/.ssh/id_rsa.pub found and no " +
+			"ed25519 or RSA key in the ssh agent; pass --recipient, --recipients-file or --passphrase")
+	}
+
+	lines := make([]string, 0, len(keys))
+
+	for _, k := range keys {
+		fmt.Fprintf(os.Stderr, "ttrun: encrypting to ssh agent key %s\n", ssh.FingerprintSHA256(k))
+
+		lines = append(lines, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))))
+	}
+
+	return lines, nil
+}
+
+// agentRecipients returns a ttrun-ssh-agent recipient for every SSH
+// recipient whose key is in the agent, so that import can decrypt with the
+// agent as well as with the key file. Without an agent it returns nothing.
+func agentRecipients(lines []string) ([]age.Recipient, error) {
+	ag, closeAgent, err := connectAgent()
+	if err != nil || ag == nil {
+		return nil, err
+	}
+
+	defer closeAgent()
+
+	var out []age.Recipient
+
+	for _, line := range lines {
+		pub, err := sshRecipientKey(line)
+		if err != nil {
+			return nil, err
+		}
+
+		if pub == nil || !agentKeyUsable(pub) {
+			continue
+		}
+
+		has, err := agentHasKey(ag, pub)
+		if err != nil {
+			return nil, err
+		}
+
+		if !has {
+			continue
+		}
+
+		// Wrap is called by age.Encrypt, after this function returns,
+		// so the recipient needs its own connection.
+		out = append(out, &lazyAgentRecipient{pub: pub})
+	}
+
+	return out, nil
+}
+
+// lazyAgentRecipient connects to the agent when the file key is wrapped.
+type lazyAgentRecipient struct {
+	pub ssh.PublicKey
+}
+
+func (r *lazyAgentRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
+	ag, closeAgent, err := connectAgent()
+	if err != nil {
+		return nil, err
+	}
+
+	if ag == nil {
+		return nil, errors.New("ssh agent went away")
+	}
+
+	defer closeAgent()
+
+	return (&agentRecipient{agent: ag, pub: r.pub}).Wrap(fileKey)
+}
+
 type exportOptions struct {
 	output          string
 	recipients      []string
@@ -598,13 +714,15 @@ func runExport(opts exportOptions) error {
 		return errors.New("refusing to write a binary bundle to a terminal; use --armor or a file")
 	}
 
-	recipients, err := parseRecipients(opts.recipients, opts.recipientsFiles)
+	lines, err := recipientLines(opts.recipients, opts.recipientsFiles)
 	if err != nil {
 		return err
 	}
 
+	var recipients []age.Recipient
+
 	switch {
-	case opts.passphrase && len(recipients) > 0:
+	case opts.passphrase && len(lines) > 0:
 		return errors.New("--passphrase cannot be combined with --recipient or --recipients-file")
 	case opts.passphrase:
 		r, err := promptNewPassphrase()
@@ -613,19 +731,25 @@ func runExport(opts exportOptions) error {
 		}
 
 		recipients = []age.Recipient{r}
-	case len(recipients) == 0:
-		pubPath, ok := defaultSSHKey(".pub")
-		if !ok {
-			return errors.New("no ~/.ssh/id_ed25519.pub or ~/.ssh/id_rsa.pub found; " +
-				"pass --recipient, --recipients-file or --passphrase")
+	default:
+		if len(lines) == 0 {
+			lines, err = defaultRecipientLines()
+			if err != nil {
+				return err
+			}
 		}
 
-		recipients, err = parseRecipients(nil, []string{pubPath})
+		recipients, err = parseRecipientLines(lines)
 		if err != nil {
 			return err
 		}
 
-		fmt.Fprintf(os.Stderr, "ttrun: encrypting to %s\n", pubPath)
+		extra, err := agentRecipients(lines)
+		if err != nil {
+			return err
+		}
+
+		recipients = append(recipients, extra...)
 	}
 
 	b, err := collectBundle(store.KeyProvider())
@@ -654,6 +778,55 @@ func runExport(opts exportOptions) error {
 		len(b.Profiles), len(b.Secrets))
 
 	return nil
+}
+
+// defaultIdentities is what import decrypts with without -i: the keys in
+// the SSH agent, tried first since they need no passphrase, then the default
+// SSH private key. The returned func closes the agent connection.
+func defaultIdentities() ([]age.Identity, func(), error) {
+	var identities []age.Identity
+
+	closeAgent := func() {}
+
+	ag, closeFn, err := connectAgent()
+
+	switch {
+	case err != nil:
+		// A stale SSH_AUTH_SOCK shouldn't stop a key file from working.
+		fmt.Fprintf(os.Stderr, "ttrun: %v\n", err)
+	case ag != nil:
+		closeAgent = closeFn
+
+		ids, err := agentIdentities(ag)
+		if err != nil {
+			closeAgent()
+
+			return nil, nil, err
+		}
+
+		identities = append(identities, ids...)
+	}
+
+	keyPath, ok := defaultSSHKey("")
+	if ok {
+		ids, err := parseIdentityFile(keyPath)
+		if err != nil {
+			closeAgent()
+
+			return nil, nil, err
+		}
+
+		identities = append(identities, ids...)
+	}
+
+	if len(identities) == 0 {
+		closeAgent()
+
+		return nil, nil, errors.New("bundle is encrypted to recipients and neither the ssh agent " +
+			"nor ~/.ssh/id_ed25519 or ~/.ssh/id_rsa has a usable key; pass --identity with a matching key")
+	}
+
+	return identities, closeAgent, nil
 }
 
 type importOptions struct {
@@ -706,18 +879,14 @@ func runImport(opts importOptions) error {
 		}
 
 		if !scrypt {
-			keyPath, ok := defaultSSHKey("")
-			if !ok {
-				return errors.New("bundle is encrypted to recipients and no ~/.ssh/id_ed25519 " +
-					"or ~/.ssh/id_rsa was found; pass --identity with a matching key")
-			}
-
-			identities, err = parseIdentityFile(keyPath)
+			ids, closeAgent, err := defaultIdentities()
 			if err != nil {
 				return err
 			}
 
-			fmt.Fprintf(os.Stderr, "ttrun: decrypting with %s\n", keyPath)
+			defer closeAgent()
+
+			identities = ids
 		}
 	}
 

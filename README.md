@@ -305,7 +305,9 @@ Encryption options for `export`:
 - `--passphrase` — encrypt with a passphrase instead of public keys
 - `-a`, `--armor` — write ASCII-armored output (required when writing to a terminal with `-`)
 
-Without `-r`/`-R`/`--passphrase`, the default SSH public key is used. On import, passphrase-encrypted bundles prompt for the passphrase; otherwise `-i`, `--identity <path>` selects an age identity file or SSH private key (repeatable), defaulting to `~/.ssh/id_ed25519` or `~/.ssh/id_rsa`. Passphrase-protected SSH keys prompt for their passphrase. Keys held only in an SSH agent cannot be used — age needs the private key file.
+Without `-r`/`-R`/`--passphrase`, the default SSH public key is used. On import, passphrase-encrypted bundles prompt for the passphrase; otherwise `-i`, `--identity <path>` selects an age identity file or SSH private key (repeatable), defaulting to `~/.ssh/id_ed25519` or `~/.ssh/id_rsa`. Passphrase-protected SSH keys prompt for their passphrase.
+
+Import can also decrypt with a key held in the SSH agent (`$SSH_AUTH_SOCK`), such as one in 1Password or a forwarded agent. An agent cannot decrypt age's standard SSH stanzas, so export adds a second, ttrun-specific stanza for every ed25519 or RSA recipient whose key is in the agent at export time, keyed on a signature the agent makes. Without `-i`, import tries the agent's keys first and then the default key file. Without `-r`/`-R` and with no default public key on disk, export encrypts to the agent's ed25519 and RSA keys. ECDSA and security keys (`sk-…`) are not supported, since their signatures are not deterministic. A bundle with an agent stanza still decrypts with plain `age -i` and the key file.
 
 Import adds anything missing locally and leaves identical values alone. If any secret, profile or config value in the bundle differs from what is already set, nothing is written and the differences are listed; pass `--overwrite` to let the bundle win. `--dry-run` shows the changes without writing.
 

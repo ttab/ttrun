@@ -314,7 +314,9 @@ func exportCommand() *cli.Command {
 		ArgsUsage: "<file|->",
 		Description: "Bundles the global config, every profile and the decrypted local:// secrets,\n" +
 			"encrypted with age. Without -r/-R it encrypts to ~/.ssh/id_ed25519.pub (or\n" +
-			"~/.ssh/id_rsa.pub); --passphrase encrypts with a passphrase instead.\n" +
+			"~/.ssh/id_rsa.pub, or the SSH agent's keys); --passphrase encrypts with a\n" +
+			"passphrase instead. SSH recipients whose key is in the SSH agent can also be\n" +
+			"decrypted through the agent.\n" +
 			"The vault cache, SSH keys, known_hosts and authorized_keys are not included.",
 		Flags: []cli.Flag{
 			&cli.StringSliceFlag{
@@ -361,7 +363,8 @@ func importCommand() *cli.Command {
 		Description: "New secrets, profiles and config values are added. If anything in the bundle\n" +
 			"differs from what is already set locally, nothing is written unless --overwrite\n" +
 			"is given. Passphrase-encrypted bundles prompt for the passphrase; others are\n" +
-			"decrypted with --identity, defaulting to ~/.ssh/id_ed25519 (or ~/.ssh/id_rsa).",
+			"decrypted with --identity, defaulting to the SSH agent's keys and then\n" +
+			"~/.ssh/id_ed25519 (or ~/.ssh/id_rsa).",
 		Flags: []cli.Flag{
 			&cli.StringSliceFlag{
 				Name:    flagIdentity,
