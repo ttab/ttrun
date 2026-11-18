@@ -165,6 +165,16 @@ func TestCLIParse(t *testing.T) {
 			args: []string{"serve"},
 			want: runRecord{envFile: "ttrun.env", subcommand: "serve"},
 		},
+		{
+			name: "export",
+			args: []string{"export", "-a", "-r", "ssh-ed25519 AAAA", "setup.age"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "export", subcommandArgs: []string{"setup.age"}},
+		},
+		{
+			name: "import",
+			args: []string{"import", "-i", "key", "--overwrite", "setup.age"},
+			want: runRecord{envFile: "ttrun.env", subcommand: "import", subcommandArgs: []string{"setup.age"}},
+		},
 	}
 
 	for _, tt := range tests {

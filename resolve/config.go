@@ -76,16 +76,16 @@ func SaveConfig(cfg Config) error {
 
 // Profile is a named set of variables and configuration overrides.
 type Profile struct {
-	Config    ProfileConfig     `yaml:"config,omitempty"`
-	Variables map[string]string `yaml:"variables,omitempty"`
+	Config    ProfileConfig     `json:"config,omitzero"   yaml:"config,omitempty"`
+	Variables map[string]string `json:"variables,omitempty" yaml:"variables,omitempty"`
 }
 
 // ProfileConfig is the configuration a profile overrides.
 type ProfileConfig struct {
-	VaultAddr           string            `yaml:"vault_addr,omitempty"`
-	Cache               *bool             `yaml:"cache,omitempty"`
-	APIEndpointTemplate string            `yaml:"api_endpoint_template,omitempty"`
-	APIEndpoints        map[string]string `yaml:"api_endpoints,omitempty"`
+	VaultAddr           string            `json:"vault_addr,omitempty"            yaml:"vault_addr,omitempty"`
+	Cache               *bool             `json:"cache,omitempty"                 yaml:"cache,omitempty"`
+	APIEndpointTemplate string            `json:"api_endpoint_template,omitempty" yaml:"api_endpoint_template,omitempty"`
+	APIEndpoints        map[string]string `json:"api_endpoints,omitempty"         yaml:"api_endpoints,omitempty"`
 }
 
 // ProfilesPath is the profiles file.

@@ -20,6 +20,14 @@ const (
 	flagDebug   = "debug"
 	flagListen  = "listen"
 	flagClear   = "clear"
+
+	flagRecipient      = "recipient"
+	flagRecipientsFile = "recipients-file"
+	flagArmor          = "armor"
+	flagIdentity       = "identity"
+	flagOverwrite      = "overwrite"
+	flagDryRun         = "dry-run"
+	flagPassphrase     = "passphrase"
 )
 
 const ttrunUsageDescription = `Resolves env-file references like {{local://path}} (a value from the local
@@ -84,6 +92,8 @@ func newApp() *cli.Command {
 			configureCommand(),
 			profileCommand(),
 			direnvCommand(),
+			exportCommand(),
+			importCommand(),
 		},
 	}
 }
@@ -297,6 +307,92 @@ func direnvCommand() *cli.Command {
 	}
 }
 
+func exportCommand() *cli.Command {
+	return &cli.Command{
+		Name:      "export",
+		Usage:     "write config, profiles and local secrets to an age-encrypted bundle",
+		ArgsUsage: "<file|->",
+		Description: "Bundles the global config, every profile and the decrypted local:// secrets,\n" +
+			"encrypted with age. Without -r/-R it encrypts to ~/.ssh/id_ed25519.pub (or\n" +
+			"~/.ssh/id_rsa.pub); --passphrase encrypts with a passphrase instead.\n" +
+			"The vault cache, SSH keys, known_hosts and authorized_keys are not included.",
+		Flags: []cli.Flag{
+			&cli.StringSliceFlag{
+				Name:    flagRecipient,
+				Aliases: []string{"r"},
+				Usage:   "encrypt to an age or SSH public key (repeatable)",
+			},
+			&cli.StringSliceFlag{
+				Name:    flagRecipientsFile,
+				Aliases: []string{"R"},
+				Usage:   "encrypt to the public keys listed in a file (repeatable)",
+			},
+			&cli.BoolFlag{
+				Name:    flagArmor,
+				Aliases: []string{"a"},
+				Usage:   "write an ASCII-armored bundle",
+			},
+			&cli.BoolFlag{
+				Name:  flagPassphrase,
+				Usage: "encrypt with a passphrase instead of public keys",
+			},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() > 1 {
+				return errors.New("usage: ttrun export [-a] [-r recipient]... [-R file]... [--passphrase] <file|->")
+			}
+
+			return runExport(exportOptions{
+				output:          cmd.Args().First(),
+				recipients:      cmd.StringSlice(flagRecipient),
+				recipientsFiles: cmd.StringSlice(flagRecipientsFile),
+				armor:           cmd.Bool(flagArmor),
+				passphrase:      cmd.Bool(flagPassphrase),
+			})
+		},
+	}
+}
+
+func importCommand() *cli.Command {
+	return &cli.Command{
+		Name:      "import",
+		Usage:     "merge an exported bundle into the local setup",
+		ArgsUsage: "<file|->",
+		Description: "New secrets, profiles and config values are added. If anything in the bundle\n" +
+			"differs from what is already set locally, nothing is written unless --overwrite\n" +
+			"is given. Passphrase-encrypted bundles prompt for the passphrase; others are\n" +
+			"decrypted with --identity, defaulting to ~/.ssh/id_ed25519 (or ~/.ssh/id_rsa).",
+		Flags: []cli.Flag{
+			&cli.StringSliceFlag{
+				Name:    flagIdentity,
+				Aliases: []string{"i"},
+				Usage:   "age identity file or SSH private key to decrypt with (repeatable)",
+			},
+			&cli.BoolFlag{
+				Name:  flagOverwrite,
+				Usage: "replace local values that differ from the bundle",
+			},
+			&cli.BoolFlag{
+				Name:    flagDryRun,
+				Aliases: []string{"n"},
+				Usage:   "show what would change without writing anything",
+			},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() > 1 {
+				return errors.New("usage: ttrun import [-i identity]... [--overwrite] [--dry-run] <file|->")
+			}
+
+			return runImport(importOptions{
+				input:      cmd.Args().First(),
+				identities: cmd.StringSlice(flagIdentity),
+				overwrite:  cmd.Bool(flagOverwrite),
+				dryRun:     cmd.Bool(flagDryRun),
+			})
+		},
+	}
+}
+
 // knownSubcommandNames lists the top-level subcommand names so we can
 // detect whether the user is invoking a subcommand vs the default run
 // action when inserting the synthetic 'run' token.
@@ -310,6 +406,8 @@ var knownSubcommandNames = map[string]bool{
 	"configure": true,
 	"profile":   true,
 	"direnv":    true,
+	"export":    true,
+	"import":    true,
 	"help":      true,
 }
 

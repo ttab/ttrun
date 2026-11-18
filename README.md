@@ -28,6 +28,8 @@ ttrun profile api-endpoint <profile> <api> <url>
 ttrun profile api-endpoint --clear <profile> <api>
 ttrun direnv [envfile]
 ttrun direnv hook
+ttrun export [-a] [-r recipient]... [-R file]... [--passphrase] <file|->
+ttrun import [-i identity]... [--overwrite] [--dry-run] <file|->
 ```
 
 Global options (persistent across subcommands):
@@ -282,6 +284,32 @@ To print a secret from the local encrypted store:
 ```
 ttrun get external/gemini_api_key
 ```
+
+### Moving a setup to another machine
+
+`ttrun export` bundles the global config, every profile and the decrypted local secrets into a single [age](https://age-encryption.org)-encrypted file; `ttrun import` merges it into the setup on another machine (re-encrypting the secrets under that machine's keychain key).
+
+```
+# On the old machine: encrypts to ~/.ssh/id_ed25519.pub (or ~/.ssh/id_rsa.pub)
+ttrun export setup.age
+
+# On the new machine: decrypts with ~/.ssh/id_ed25519 (or ~/.ssh/id_rsa)
+ttrun import --dry-run setup.age
+ttrun import setup.age
+```
+
+Encryption options for `export`:
+
+- `-r`, `--recipient <key>` — encrypt to an age (`age1...`) or SSH (`ssh-ed25519 ...`, `ssh-rsa ...`) public key; repeatable
+- `-R`, `--recipients-file <path>` — encrypt to every key listed in a file (one per line, e.g. a `.pub` file); repeatable
+- `--passphrase` — encrypt with a passphrase instead of public keys
+- `-a`, `--armor` — write ASCII-armored output (required when writing to a terminal with `-`)
+
+Without `-r`/`-R`/`--passphrase`, the default SSH public key is used. On import, passphrase-encrypted bundles prompt for the passphrase; otherwise `-i`, `--identity <path>` selects an age identity file or SSH private key (repeatable), defaulting to `~/.ssh/id_ed25519` or `~/.ssh/id_rsa`. Passphrase-protected SSH keys prompt for their passphrase. Keys held only in an SSH agent cannot be used — age needs the private key file.
+
+Import adds anything missing locally and leaves identical values alone. If any secret, profile or config value in the bundle differs from what is already set, nothing is written and the differences are listed; pass `--overwrite` to let the bundle win. `--dry-run` shows the changes without writing.
+
+The vault cache, SSH keys, `known_hosts` and `authorized_keys` are not included: the cache is rebuilt on demand, and the keys identify a particular machine for `--serve`/`--remote`.
 
 ### First run
 
