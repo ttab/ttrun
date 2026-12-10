@@ -1,5 +1,15 @@
 ## ttrun
 
+> **ttrun has moved into [Ladulås](https://github.com/hugowetterberg/ladulas).** `ladulas run` resolves
+> `ttrun.env` files, keeping the name and the syntax, and `ladulas
+> secrets` manages the local secrets, which now live in the Ladulås store
+> rather than in a keychain-keyed file. At its first unlock Ladulås imports
+> ttrun's secrets, `config.json` and `profiles.yaml`, read in place and
+> left there. `make install-aliases` there links `ttrun` to `ladulas`, so
+> `ttrun -- command` keeps working; `ttrun serve` says where its job went.
+> `export` and `import` are not carried. This repository will be archived;
+> new work goes to Ladulås.
+
 `ttrun` runs a command with environment variables loaded from a file, resolving secret references along the way. It supports two secret backends:
 
 - **local** -- secrets stored encrypted in a YAML file under your config directory, with the encryption key kept in the OS keychain
