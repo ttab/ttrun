@@ -41,7 +41,8 @@ func serveAgent(t *testing.T, keys ...any) []ssh.PublicKey {
 		pubs = append(pubs, signer.PublicKey())
 	}
 
-	dir, err := os.MkdirTemp("", "agent")
+	// t.TempDir paths can be too long for a unix socket.
+	dir, err := os.MkdirTemp("", "agent") //nolint:usetesting
 	if err != nil {
 		t.Fatal(err)
 	}

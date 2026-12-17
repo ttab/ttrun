@@ -266,6 +266,7 @@ func profileCommand() *cli.Command {
 				ArgsUsage: "<name> <key> <value>",
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					args := append([]string{"set"}, cmd.Args().Slice()...)
+
 					return runProfile(args)
 				},
 			},
@@ -455,5 +456,6 @@ func rewriteArgsForRun(orig []string) []string {
 
 func runMain() error {
 	args := rewriteArgsForRun(os.Args)
-	return newApp().Run(context.Background(), args)
+
+	return newApp().Run(context.Background(), args) //nolint:wrapcheck // main prints it as it is
 }

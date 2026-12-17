@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/ttab/ttrun/internal/store"
@@ -93,6 +95,8 @@ func (r *resolver) interpolate(ctx context.Context, value string) (string, error
 // the global config supplies one. It encodes the standard elephant pattern
 // of "<api>.api.<base_host>" where base_host lives in Vault under a path
 // derived from the profile's ${base_path} and ${vault_prefix} variables.
+//
+//nolint:lll // a single template
 const defaultAPIEndpointTemplate = `https://${api}.api.{{vault://${base_path:secret/elephant-dev}/${vault_prefix}/env/base.base_host}}`
 
 // resolveAPI handles {{api://name}} references. It first consults the
@@ -153,9 +157,7 @@ func (r *resolver) resolveAPIBase(ctx context.Context, ref, name string) (string
 
 	vars := make(map[string]string, len(r.vars)+1)
 
-	for k, v := range r.vars {
-		vars[k] = v
-	}
+	maps.Copy(vars, r.vars)
 
 	vars["api"] = name
 
@@ -220,13 +222,10 @@ func parseVaultRef(ref string) (vaultRef, error) {
 	// vault://mount/path/to/secret.field
 	trimmed := strings.TrimPrefix(ref, "vault://")
 
-	slashIdx := strings.Index(trimmed, "/")
-	if slashIdx == -1 {
+	mount, rest, ok := strings.Cut(trimmed, "/")
+	if !ok {
 		return vaultRef{}, fmt.Errorf("invalid vault reference %q: missing path", ref)
 	}
-
-	mount := trimmed[:slashIdx]
-	rest := trimmed[slashIdx+1:]
 
 	dotIdx := strings.LastIndex(rest, ".")
 	if dotIdx == -1 {
@@ -349,7 +348,7 @@ func (r *resolver) vaultGet(ctx context.Context, mount, path, addr string) (map[
 	cmd.Env = append(os.Environ(), extraEnv...)
 
 	if r.trace != nil {
-		parts := append(extraEnv, cmd.Args...)
+		parts := slices.Concat(extraEnv, cmd.Args)
 		_, _ = fmt.Fprintf(r.trace, "+ %s\n", strings.Join(parts, " "))
 
 		cmd.Stderr = r.trace
@@ -357,8 +356,7 @@ func (r *resolver) vaultGet(ctx context.Context, mount, path, addr string) (map[
 
 	out, err := cmd.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return nil, fmt.Errorf("vault kv get %s/%s: %s", mount, path, strings.TrimSpace(string(exitErr.Stderr)))
 		}
 

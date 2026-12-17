@@ -942,6 +942,7 @@ func TestResolveAPI(t *testing.T) {
 			got, err := r.resolve(t.Context(), ref)
 			if err != nil {
 				t.Errorf("resolve %q: %v", ref, err)
+
 				continue
 			}
 
@@ -1018,7 +1019,7 @@ func TestResolveBarePath(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 
-		want := `secret reference "secret/path" has no recognised scheme; use {{local://secret/path}}, {{vault://...}} or {{api://...}}`
+		want := `secret reference "secret/path" has no recognised scheme; use {{local://secret/path}}, {{vault://...}} or {{api://...}}` //nolint:lll
 		if err.Error() != want {
 			t.Errorf("got %q, want %q", err.Error(), want)
 		}

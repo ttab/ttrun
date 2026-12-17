@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -66,6 +67,7 @@ func SaveConfig(cfg Config) error {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
+	//nolint:gosec // plain settings, the secrets are in the store
 	err = os.WriteFile(ConfigPath(), append(data, '\n'), 0o644)
 	if err != nil {
 		return fmt.Errorf("write config: %w", err)
@@ -137,7 +139,7 @@ func SaveProfiles(profiles map[string]Profile) error {
 		return fmt.Errorf("create profiles directory: %w", err)
 	}
 
-	err = os.WriteFile(ProfilesPath(), data, 0o644)
+	err = os.WriteFile(ProfilesPath(), data, 0o644) //nolint:gosec // plain settings, the secrets are in the store
 	if err != nil {
 		return fmt.Errorf("write profiles: %w", err)
 	}
@@ -160,9 +162,7 @@ func mergeProfileConfig(base Config, p Profile) Config {
 
 	if len(p.Config.APIEndpoints) > 0 {
 		base.APIEndpoints = make(map[string]string, len(p.Config.APIEndpoints))
-		for k, v := range p.Config.APIEndpoints {
-			base.APIEndpoints[k] = v
-		}
+		maps.Copy(base.APIEndpoints, p.Config.APIEndpoints)
 	}
 
 	return base

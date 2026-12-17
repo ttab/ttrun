@@ -59,7 +59,7 @@ func connectAgent() (agent.ExtendedAgent, func(), error) {
 		return nil, nil, nil
 	}
 
-	conn, err := net.Dial("unix", sock)
+	conn, err := net.Dial("unix", sock) //nolint:gosec // the user's own agent socket
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to ssh agent: %w", err)
 	}
@@ -168,7 +168,7 @@ func (r *agentRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
 
 	_, err := rand.Read(salt)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate salt: %w", err)
 	}
 
 	key, err := agentWrapKey(r.agent, r.pub, salt)
@@ -178,7 +178,7 @@ func (r *agentRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
 
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create cipher: %w", err)
 	}
 
 	// Every stanza gets a fresh salt and so a fresh key, which makes the
@@ -191,7 +191,7 @@ func (r *agentRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
 			agentTag(r.pub),
 			base64.RawStdEncoding.EncodeToString(salt),
 		},
-		Body: aead.Seal(nil, nonce, fileKey, nil),
+		Body: aead.Seal(nil, nonce, fileKey, nil), //nolint:gosec // the key is fresh, see above
 	}}, nil
 }
 
@@ -225,7 +225,7 @@ func (i *agentIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 
 		aead, err := chacha20poly1305.New(key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("create cipher: %w", err)
 		}
 
 		fileKey, err := aead.Open(nil, make([]byte, chacha20poly1305.NonceSize), s.Body, nil)
@@ -260,10 +260,10 @@ func agentIdentities(ag agent.ExtendedAgent) ([]age.Identity, error) {
 // for a native age recipient.
 func sshRecipientKey(line string) (ssh.PublicKey, error) {
 	if !strings.HasPrefix(line, "ssh-") {
-		return nil, nil
+		return nil, nil //nolint:nilnil // documented: nil for a native age recipient
 	}
 
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)) //nolint:dogsled // only the key matters
 	if err != nil {
 		return nil, fmt.Errorf("parse ssh recipient: %w", err)
 	}

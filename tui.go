@@ -36,13 +36,13 @@ type tuiPrompter struct {
 	nextID  atomic.Int64
 }
 
-func (p *tuiPrompter) confirm(title, body string) (bool, error) {
+func (p *tuiPrompter) confirm(title, body string) bool {
 	reply := make(chan bool, 1)
 	id := p.nextID.Add(1)
 
 	p.program.Send(promptMsg{id: id, title: title, body: body, reply: reply})
 
-	return <-reply, nil
+	return <-reply
 }
 
 func (p *tuiPrompter) logf(level, format string, args ...any) {
@@ -116,6 +116,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.queue) > 0 {
 				head := m.queue[0]
 				head.reply <- true
+
 				m.queue = m.queue[1:]
 				m = m.appendLog("ok", "approved: "+head.title)
 			}
@@ -123,6 +124,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.queue) > 0 {
 				head := m.queue[0]
 				head.reply <- false
+
 				m.queue = m.queue[1:]
 				m = m.appendLog("warn", "denied: "+head.title)
 			}

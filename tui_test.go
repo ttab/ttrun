@@ -123,9 +123,7 @@ func TestTUIQuitFailsAllPending(t *testing.T) {
 		m = updated.(tuiModel)
 	}
 
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
-	m = updated.(tuiModel)
-
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 	if cmd == nil {
 		t.Fatal("expected tea.Quit cmd from q press")
 	}
