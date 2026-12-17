@@ -50,6 +50,7 @@ func (pc *panicCatcher) recover() {
 func (pc *panicCatcher) goroutine(fn func()) {
 	go func() {
 		defer pc.recover()
+
 		fn()
 	}()
 }
@@ -62,5 +63,5 @@ func (pc *panicCatcher) captured() error {
 		return nil
 	}
 
-	return fp
+	return fp //nolint:wrapcheck // the panic is the error
 }

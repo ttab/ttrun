@@ -45,6 +45,7 @@ func runWithRecorder(t *testing.T, argv []string) (runRecord, error) {
 	subRecord := func(name string) cli.ActionFunc {
 		return func(_ context.Context, cmd *cli.Command) error {
 			rec.subcommand = name
+
 			rec.subcommandArgs = append([]string(nil), cmd.Args().Slice()...)
 			rec.verbose = cmd.Bool(flagVerbose)
 			rec.profile = cmd.String(flagProfile)
@@ -76,7 +77,7 @@ func runWithRecorder(t *testing.T, argv []string) (runRecord, error) {
 
 	err := app.Run(context.Background(), rewritten)
 
-	return rec, err
+	return rec, err //nolint:wrapcheck
 }
 
 func TestCLIParse(t *testing.T) {
@@ -108,7 +109,13 @@ func TestCLIParse(t *testing.T) {
 		{
 			name: "profile and remote",
 			args: []string{"-p", "staging", "--remote=host:22022", "--", "echo"},
-			want: runRecord{profile: "staging", remote: "host:22022", remoteOK: true, envFile: "ttrun.env", cmdArgs: []string{"echo"}},
+			want: runRecord{
+				profile:  "staging",
+				remote:   "host:22022",
+				remoteOK: true,
+				envFile:  "ttrun.env",
+				cmdArgs:  []string{"echo"},
+			},
 		},
 		{
 			name: "remote empty disables default",
@@ -143,12 +150,21 @@ func TestCLIParse(t *testing.T) {
 		{
 			name: "configure with persistent --profile",
 			args: []string{"-p", "staging", "configure", "cache", "true"},
-			want: runRecord{profile: "staging", envFile: "ttrun.env", subcommand: "configure", subcommandArgs: []string{"cache", "true"}},
+			want: runRecord{
+				profile:        "staging",
+				envFile:        "ttrun.env",
+				subcommand:     "configure",
+				subcommandArgs: []string{"cache", "true"},
+			},
 		},
 		{
 			name: "profile set",
 			args: []string{"profile", "set", "customer0", "some_var", "hello"},
-			want: runRecord{envFile: "ttrun.env", subcommand: "profile set", subcommandArgs: []string{"customer0", "some_var", "hello"}},
+			want: runRecord{
+				envFile:        "ttrun.env",
+				subcommand:     "profile set",
+				subcommandArgs: []string{"customer0", "some_var", "hello"},
+			},
 		},
 		{
 			name: "direnv default action",
@@ -406,4 +422,3 @@ func TestRunProfileAPIEndpoint(t *testing.T) {
 		}
 	})
 }
-

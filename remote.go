@@ -70,6 +70,7 @@ func runRemote(addr, envFile string, cmdArgs []string, profileFlag string, debug
 	})
 
 	_, err = program.Run()
+
 	close(ctl.actions)
 
 	if panicErr := catcher.captured(); panicErr != nil {
@@ -270,6 +271,8 @@ func dialRemoteWithTUI(addr string, signer ssh.Signer, program *tea.Program) (*s
 		case knownHostMismatch:
 			return fmt.Errorf("host key mismatch for %s\n  offered:  %s\n  expected: %s\nIf the server changed keys, edit %s",
 				addr, keyFingerprint(key), keyFingerprint(res.existing), knownHostsPath())
+		case knownHostUnknown:
+			// The user decides, below.
 		}
 
 		reply := make(chan bool, 1)
@@ -305,6 +308,8 @@ func dialRemoteCLI(addr string, signer ssh.Signer) (*ssh.Client, error) {
 		case knownHostMismatch:
 			return fmt.Errorf("host key mismatch for %s\n  offered:  %s\n  expected: %s\nIf the server changed keys, edit %s",
 				addr, keyFingerprint(key), keyFingerprint(res.existing), knownHostsPath())
+		case knownHostUnknown:
+			// The user decides, below.
 		}
 
 		fmt.Fprintf(os.Stderr, "\nttrun: unknown host key for %s\n  type:        %s\n  fingerprint: %s\n",

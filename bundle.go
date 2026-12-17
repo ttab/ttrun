@@ -316,6 +316,7 @@ func planImport(b bundle, keyFn store.KeyFunc, overwrite bool) (importPlan, erro
 			plan.unchanged++
 		} else {
 			cfg.Cache = true
+
 			plan.changes = append(plan.changes, importChange{kind: "config", name: "cache"})
 		}
 	}
@@ -433,7 +434,7 @@ func parseRecipientLines(lines []string) ([]age.Recipient, error) {
 
 func parseRecipient(s string) (age.Recipient, error) {
 	if strings.HasPrefix(s, "ssh-") {
-		r, err := agessh.ParseRecipient(s)
+		r, err := agessh.ParseRecipient(s) //nolint:staticcheck // existing recipients are ordinary SSH keys
 		if err != nil {
 			return nil, fmt.Errorf("parse ssh recipient: %w", err)
 		}
@@ -441,7 +442,7 @@ func parseRecipient(s string) (age.Recipient, error) {
 		return r, nil
 	}
 
-	rs, err := age.ParseRecipients(strings.NewReader(s))
+	rs, err := age.ParseRecipients(strings.NewReader(s)) //nolint:staticcheck // existing recipients are X25519
 	if err != nil {
 		return nil, fmt.Errorf("parse recipient %q: %w", s, err)
 	}
@@ -507,7 +508,7 @@ func readSSHPublicKey(path string) (ssh.PublicKey, error) {
 		return nil, fmt.Errorf("encrypted ssh key needs its public key: %w", err)
 	}
 
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(data)
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(data) //nolint:dogsled // only the key matters
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -29,7 +30,7 @@ func logCmd(cmd *exec.Cmd, verbose bool, extraEnv []string) {
 		return
 	}
 
-	parts := append(extraEnv, cmd.Args...)
+	parts := slices.Concat(extraEnv, cmd.Args)
 	fmt.Fprintf(os.Stderr, "+ %s\n", strings.Join(parts, " "))
 
 	if cmd.Stderr == nil {
@@ -168,10 +169,10 @@ func runProfile(args []string) error {
 }
 
 // runProfileAPIEndpoint sets or clears a per-profile api:// override. With
-// clear=true the override is removed; otherwise args are <profile> <api>
+// remove=true the override is removed; otherwise args are <profile> <api>
 // <url> and the override is recorded.
-func runProfileAPIEndpoint(args []string, clear bool) error {
-	if clear {
+func runProfileAPIEndpoint(args []string, remove bool) error {
+	if remove {
 		if len(args) != 2 {
 			return errors.New("usage: ttrun profile api-endpoint --clear <profile> <api>")
 		}
@@ -196,7 +197,7 @@ func runProfileAPIEndpoint(args []string, clear bool) error {
 
 	p := profiles[name]
 
-	if clear {
+	if remove {
 		if _, ok := p.Config.APIEndpoints[api]; !ok {
 			return fmt.Errorf("no api endpoint override for %q in profile %q", api, name)
 		}
@@ -390,7 +391,7 @@ func readLine() (string, error) {
 	if !scanner.Scan() {
 		err := scanner.Err()
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("read stdin: %w", err)
 		}
 
 		return "", errors.New("no input")
@@ -400,7 +401,7 @@ func readLine() (string, error) {
 }
 
 func execCommand(cmdArgs []string, env []string, verbose bool) error {
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // running the given command is the point
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -435,8 +436,7 @@ func execCommand(cmdArgs []string, env []string, verbose bool) error {
 	close(sigCh)
 
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			os.Exit(exitErr.ExitCode())
 		}
 

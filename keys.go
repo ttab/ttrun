@@ -18,10 +18,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func hostKeyPath() string       { return filepath.Join(store.ConfigDir(), "host_ed25519") }
-func clientKeyPath() string     { return filepath.Join(store.ConfigDir(), "client_ed25519") }
+func hostKeyPath() string        { return filepath.Join(store.ConfigDir(), "host_ed25519") }
+func clientKeyPath() string      { return filepath.Join(store.ConfigDir(), "client_ed25519") }
 func authorizedKeysPath() string { return filepath.Join(store.ConfigDir(), "authorized_keys") }
-func knownHostsPath() string    { return filepath.Join(store.ConfigDir(), "known_hosts") }
+func knownHostsPath() string     { return filepath.Join(store.ConfigDir(), "known_hosts") }
 
 // loadOrCreateEd25519 returns a signer for the ed25519 private key at path.
 // If the key does not exist it is generated, written to disk in OpenSSH
@@ -71,7 +71,7 @@ func loadOrCreateEd25519(path, comment string) (ssh.Signer, error) {
 	pubLine = append(pubLine, []byte(comment)...)
 	pubLine = append(pubLine, '\n')
 
-	err = os.WriteFile(path+".pub", pubLine, 0o644)
+	err = os.WriteFile(path+".pub", pubLine, 0o644) //nolint:gosec // a public key
 	if err != nil {
 		return nil, fmt.Errorf("write public key %s.pub: %w", path, err)
 	}

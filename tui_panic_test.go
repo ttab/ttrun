@@ -13,9 +13,9 @@ import (
 // these tests; we only need a program instance that .Kill() can act on.
 type minimalModel struct{}
 
-func (minimalModel) Init() tea.Cmd                           { return nil }
-func (minimalModel) Update(_ tea.Msg) (tea.Model, tea.Cmd)   { return minimalModel{}, nil }
-func (minimalModel) View() string                            { return "" }
+func (minimalModel) Init() tea.Cmd                         { return nil }
+func (minimalModel) Update(_ tea.Msg) (tea.Model, tea.Cmd) { return minimalModel{}, nil }
+func (minimalModel) View() string                          { return "" }
 
 func TestPanicCatcherCapturesPanic(t *testing.T) {
 	prog := tea.NewProgram(minimalModel{})
@@ -25,6 +25,7 @@ func TestPanicCatcherCapturesPanic(t *testing.T) {
 
 	pc.goroutine(func() {
 		defer close(done)
+
 		panic("boom")
 	})
 
@@ -45,8 +46,7 @@ func TestPanicCatcherCapturesPanic(t *testing.T) {
 		t.Errorf("captured error %q missing stack trace", msg)
 	}
 
-	var fp *fatalPanic
-	if !errors.As(got, &fp) {
+	if _, ok := errors.AsType[*fatalPanic](got); !ok {
 		t.Errorf("captured error %T is not *fatalPanic", got)
 	}
 }
@@ -78,6 +78,7 @@ func TestPanicCatcherStoresFirstPanicOnly(t *testing.T) {
 
 	pc.goroutine(func() {
 		defer close(done1)
+
 		panic("first")
 	})
 
@@ -85,6 +86,7 @@ func TestPanicCatcherStoresFirstPanicOnly(t *testing.T) {
 
 	pc.goroutine(func() {
 		defer close(done2)
+
 		panic("second")
 	})
 

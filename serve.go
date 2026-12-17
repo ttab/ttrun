@@ -90,12 +90,7 @@ func authenticateClient(prompter *tuiPrompter, meta ssh.ConnMetadata, offered ss
 		offered.Type(), keyFingerprint(offered),
 	)
 
-	approved, err := prompter.confirm(title, body)
-	if err != nil {
-		return nil, err
-	}
-
-	if !approved {
+	if !prompter.confirm(title, body) {
 		return nil, errors.New("client key rejected")
 	}
 
@@ -121,7 +116,10 @@ func formatPeer(addr, hostname string) string {
 	return hostname + " (" + addr + ")"
 }
 
-func acceptLoop(listener net.Listener, sshCfg *ssh.ServerConfig, prompter *tuiPrompter, catcher *panicCatcher, verbose bool) {
+func acceptLoop(
+	listener net.Listener, sshCfg *ssh.ServerConfig,
+	prompter *tuiPrompter, catcher *panicCatcher, verbose bool,
+) {
 	for {
 		nConn, err := listener.Accept()
 		if err != nil {
@@ -138,7 +136,10 @@ func acceptLoop(listener net.Listener, sshCfg *ssh.ServerConfig, prompter *tuiPr
 	}
 }
 
-func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompter, catcher *panicCatcher, verbose bool) {
+func handleServerConn(
+	nConn net.Conn, cfg *ssh.ServerConfig,
+	prompter *tuiPrompter, catcher *panicCatcher, verbose bool,
+) {
 	conn, chans, reqs, err := ssh.NewServerConn(nConn, cfg)
 	if err != nil {
 		prompter.logf("warn", "handshake from %s: %v", nConn.RemoteAddr(), err)
@@ -167,14 +168,7 @@ func handleServerConn(nConn net.Conn, cfg *ssh.ServerConfig, prompter *tuiPrompt
 		fp,
 	)
 
-	approved, err := prompter.confirm(title, body)
-	if err != nil {
-		prompter.logf("error", "prompt: %v", err)
-
-		return
-	}
-
-	if !approved {
+	if !prompter.confirm(title, body) {
 		prompter.logf("warn", "session rejected from %s", peer)
 
 		return

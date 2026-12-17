@@ -137,6 +137,7 @@ func (m clientModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	case spinner.TickMsg:
 		var cmd tea.Cmd
+
 		m.spinner, cmd = m.spinner.Update(msg)
 
 		return m, cmd
@@ -224,6 +225,7 @@ func (m clientModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var cmd tea.Cmd
+
 	m.viewport, cmd = m.viewport.Update(msg)
 
 	return m, cmd
@@ -234,6 +236,7 @@ func (m clientModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "y", "Y":
 			m.pendingPrompt.reply <- true
+
 			m.log = appendClientLog(m.log, clientLogMsg{
 				when:  time.Now(),
 				level: "ok",
@@ -244,6 +247,7 @@ func (m clientModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "n", "N":
 			m.pendingPrompt.reply <- false
+
 			m.log = appendClientLog(m.log, clientLogMsg{
 				when:  time.Now(),
 				level: "warn",
@@ -254,6 +258,7 @@ func (m clientModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "q", "ctrl+c":
 			m.pendingPrompt.reply <- false
+
 			m.pendingPrompt = nil
 			m.quitting = true
 			m.ctl.request(actQuit)
@@ -296,6 +301,7 @@ func (m clientModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	var cmd tea.Cmd
+
 	m.viewport, cmd = m.viewport.Update(msg)
 
 	return m, cmd
@@ -341,6 +347,7 @@ func (m clientModel) View() string {
 	b.WriteByte('\n')
 
 	stateStyle := subStyle
+
 	switch m.stateLevel {
 	case "ok":
 		stateStyle = okStyle
@@ -497,7 +504,9 @@ func runClientController(
 		case <-d:
 		case <-time.After(10 * time.Second):
 			logf("warn", "child did not exit within 10s, sending SIGKILL")
+
 			_ = c.Process.Kill()
+
 			<-d
 		}
 	}
@@ -512,7 +521,7 @@ func runClientController(
 
 		logf("ok", "resolved %d env vars", len(env))
 
-		cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+		cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // running the given command is the point
 
 		stdoutR, err := cmd.StdoutPipe()
 		if err != nil {
@@ -560,8 +569,7 @@ func runClientController(
 
 			code := 0
 
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 				code = exitErr.ExitCode()
 				err = nil
 			}
@@ -570,7 +578,9 @@ func runClientController(
 
 			mu.Lock()
 			current = nil
+
 			close(ds)
+
 			doneSig = nil
 			mu.Unlock()
 		})
